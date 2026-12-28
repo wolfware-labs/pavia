@@ -312,38 +312,38 @@ impl ProtocolError {
         Outcome::Dropped { event: false }
       }
       Self::CallAboveMaxCalls => Outcome::PerCall {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         nx: true,
       },
       Self::LocalCallAboveMaxCalls => Outcome::Local {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         cancel: false,
         nx: true,
       },
       Self::LocalItemTooLarge => Outcome::ReportToProducer {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
       },
       Self::InvalidControlRequestField { rid } => Outcome::PerRequest {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         rid: *rid,
       },
       Self::InvalidHeaderField => Outcome::SessionFatal(CloseCode::ProtocolError),
       Self::UndecodableData(section) => match section {
         DataSection::CallArguments => Outcome::PerCall {
-          status: ErrorStatus(StatusCode::InvalidArgument),
+          status: ErrorStatus::INVALID_ARGUMENT,
           nx: true,
         },
         DataSection::Item { at_caller: false } => Outcome::PerCall {
-          status: ErrorStatus(StatusCode::InvalidArgument),
+          status: ErrorStatus::INVALID_ARGUMENT,
           nx: false,
         },
         DataSection::Item { at_caller: true } => Outcome::Local {
-          status: ErrorStatus(StatusCode::Internal),
+          status: ErrorStatus::INTERNAL,
           cancel: true,
           nx: false,
         },
         DataSection::Result | DataSection::ErrorDetail => Outcome::Local {
-          status: ErrorStatus(StatusCode::Internal),
+          status: ErrorStatus::INTERNAL,
           cancel: false,
           nx: false,
         },
@@ -416,7 +416,7 @@ mod tests {
   fn only_a_per_call_outcome_supplies_a_refusal_status() {
     assert_eq!(
       ProtocolError::CallAboveMaxCalls.outcome().per_call_status(),
-      Some(ErrorStatus(StatusCode::ResourceExhausted))
+      Some(ErrorStatus::RESOURCE_EXHAUSTED)
     );
     assert_eq!(ProtocolError::LocalCallAboveMaxCalls.outcome().per_call_status(), None);
   }
@@ -426,7 +426,7 @@ mod tests {
     assert_eq!(
       ProtocolError::CallAboveMaxCalls.outcome(),
       Outcome::PerCall {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         nx: true
       }
     );
@@ -437,7 +437,7 @@ mod tests {
     assert_eq!(
       ProtocolError::LocalCallAboveMaxCalls.outcome(),
       Outcome::Local {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         cancel: false,
         nx: true
       }
@@ -449,7 +449,7 @@ mod tests {
     assert_eq!(
       ProtocolError::LocalItemTooLarge.outcome(),
       Outcome::ReportToProducer {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
       }
     );
   }
@@ -460,7 +460,7 @@ mod tests {
     assert_eq!(
       subscribe.outcome(),
       Outcome::PerRequest {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         rid: 7
       }
     );
@@ -481,7 +481,7 @@ mod tests {
     assert_eq!(
       undecodable(DataSection::CallArguments),
       Outcome::PerCall {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         nx: true
       }
     );
@@ -492,7 +492,7 @@ mod tests {
     assert_eq!(
       undecodable(DataSection::Item { at_caller: false }),
       Outcome::PerCall {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         nx: false
       }
     );
@@ -504,7 +504,7 @@ mod tests {
       assert_eq!(
         undecodable(section),
         Outcome::Local {
-          status: ErrorStatus(StatusCode::Internal),
+          status: ErrorStatus::INTERNAL,
           cancel: false,
           nx: false
         },
@@ -518,7 +518,7 @@ mod tests {
     assert_eq!(
       undecodable(DataSection::Item { at_caller: true }),
       Outcome::Local {
-        status: ErrorStatus(StatusCode::Internal),
+        status: ErrorStatus::INTERNAL,
         cancel: true,
         nx: false
       }

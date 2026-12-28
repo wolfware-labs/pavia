@@ -2416,25 +2416,25 @@ fn stops_at_the_first_failing_check() {
   let garbage = &[0xff];
   assert_eq!(
     refusal(&unary_call("nope/nope", garbage, None), false),
-    Some(Refusal::new(StatusCode::Unimplemented, "unknown method"))
+    Some(Refusal::new(ErrorStatus::UNIMPLEMENTED, "unknown method"))
   );
   let mut mismatched = unary_call("chat/send", garbage, None);
   mismatched.shape = 1;
   assert_eq!(
     refusal(&mismatched, false),
-    Some(Refusal::new(StatusCode::InvalidArgument, "shape does not match the method"))
+    Some(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "shape does not match the method"))
   );
   assert_eq!(
     refusal(&unary_call("chat/typing", garbage, None), false),
-    Some(Refusal::new(StatusCode::InvalidArgument, "method takes NOTIFY, not CALL"))
+    Some(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "method takes NOTIFY, not CALL"))
   );
   assert_eq!(
     refusal(&unary_call("chat/send", garbage, None), false),
-    Some(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode"))
+    Some(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "arguments do not decode"))
   );
   assert_eq!(
     refusal(&unary_call("chat/send", &[0x81, 0x61, b'a'], None), false),
-    Some(Refusal::new(StatusCode::InvalidArgument, "expected 2 arguments, got 1"))
+    Some(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "expected 2 arguments, got 1"))
   );
   assert_eq!(refusal(&unary_call("chat/send", GENERAL_HELLO, None), false), None);
 }
@@ -2455,7 +2455,7 @@ fn bounds_the_idempotency_key_only_with_the_capability() {
     let long = unary_call("chat/send", GENERAL_HELLO, with_key(129, bytes));
     assert_eq!(
       refusal(&long, true),
-      Some(Refusal::new(StatusCode::InvalidArgument, "idempotency key above 128 bytes"))
+      Some(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "idempotency key above 128 bytes"))
     );
     assert_eq!(refusal(&long, false), None);
     assert_eq!(
@@ -2690,7 +2690,7 @@ fn refuses_a_matching_shape_its_handler_does_not_serve() {
     call.shape = shape;
     assert_eq!(
       validate_call(&call, &methods.registry, Codec::Cbor, &DataLimits::default(), false).err(),
-      msg.map(|msg| Refusal::new(StatusCode::Unimplemented, msg)),
+      msg.map(|msg| Refusal::new(ErrorStatus::UNIMPLEMENTED, msg)),
       "{method}"
     );
   }
@@ -2699,23 +2699,23 @@ fn refuses_a_matching_shape_its_handler_does_not_serve() {
       "chat/both",
       0,
       &[0x80][..],
-      StatusCode::InvalidArgument,
+      ErrorStatus::INVALID_ARGUMENT,
       "shape does not match the method",
     ),
     (
       "chat/upload",
       2,
       &[0xff],
-      StatusCode::Unimplemented,
+      ErrorStatus::UNIMPLEMENTED,
       "the handler does not serve client_stream calls",
     ),
   ];
-  for (method, shape, data, code, msg) in in_order {
+  for (method, shape, data, status, msg) in in_order {
     let mut call = unary_call(method, data, None);
     call.shape = shape;
     assert_eq!(
       validate_call(&call, &methods.registry, Codec::Cbor, &DataLimits::default(), false).err(),
-      Some(Refusal::new(code, msg)),
+      Some(Refusal::new(status, msg)),
       "{method}"
     );
   }
@@ -2806,11 +2806,10 @@ fn failing() -> Arc<Services> {
     .register_server_method(
       "users/get",
       MethodEntry::call(Handler::fallible(0, |_| async {
-        let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
         let detail = Arg::Map(vec![(Arg::Text("id".into()), Arg::Text("u1".into()))]);
         let reason = [(MetaName::try_from("x-reason").unwrap(), MetaValue::Text("quota".into()))];
         Err(
-          StatusError::new(not_found, "no such user")
+          StatusError::new(ErrorStatus::NOT_FOUND, "no such user")
             .with_detail(detail)
             .with_meta(reason.into_iter().collect())
             .into(),
@@ -2824,9 +2823,8 @@ fn failing() -> Arc<Services> {
     .register_server_method(
       "users/peek",
       MethodEntry::call(Handler::fallible(0, |_| async {
-        let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
         Err(
-          StatusError::new(not_found, "no such user")
+          StatusError::new(ErrorStatus::NOT_FOUND, "no such user")
             .with_detail(Arg::Simple(25))
             .into(),
         )
@@ -2872,8 +2870,11 @@ fn failing() -> Arc<Services> {
     .register_server_method(
       "users/odd",
       MethodEntry::call(Handler::fallible(0, |_| async {
-        let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
-        Err(StatusError::new(invalid, "odd detail").with_detail(Arg::Simple(25)).into())
+        Err(
+          StatusError::new(ErrorStatus::INVALID_ARGUMENT, "odd detail")
+            .with_detail(Arg::Simple(25))
+            .into(),
+        )
       }))
       .error::<u32>(),
     )
@@ -2907,8 +2908,7 @@ fn assert_hidden(answer: &Answer) {
 fn marks_a_detail_dropped_only_when_one_was_dropped() {
   use super::Settled;
 
-  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-  let plain = || StatusError::new(code, "missing");
+  let plain = || StatusError::new(ErrorStatus::NOT_FOUND, "missing");
   let with_detail = || plain().with_detail(Arg::Unsigned(42));
   for (status, declares_error, expected) in [
     (plain().without_detail(), false, false),
@@ -4499,8 +4499,11 @@ fn notified() -> (Arc<Services>, Record, Arc<Semaphore>) {
     .register_server_method(
       "test/declined",
       MethodEntry::notify(Handler::fallible(0, |_| async {
-        let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-        Err(StatusError::new(not_found, "no such room").without_detail().into())
+        Err(
+          StatusError::new(ErrorStatus::NOT_FOUND, "no such room")
+            .without_detail()
+            .into(),
+        )
       })),
     )
     .unwrap();
@@ -5349,8 +5352,11 @@ async fn typed_result_and_detail_overflows_are_unencodable() {
   let overflow = || Arg::Unsigned(u64::from(u32::MAX) + 1);
   let result = Handler::new(0, move |_| async move { overflow() });
   let detail = Handler::fallible(0, move |_| async move {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-    Err(StatusError::new(code, "missing").with_detail(overflow()).into())
+    Err(
+      StatusError::new(ErrorStatus::NOT_FOUND, "missing")
+        .with_detail(overflow())
+        .into(),
+    )
   });
   let mut methods = Services::new();
   register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u32>()).unwrap();
@@ -5372,8 +5378,11 @@ async fn typed_result_and_detail_overflows_are_unencodable() {
 async fn writes_typed_u64_results_and_details_as_decimal_json_strings() {
   let result = Handler::new(0, |_| async { Arg::Unsigned(42) });
   let detail = Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-    Err(StatusError::new(code, "missing").with_detail(Arg::Unsigned(42)).into())
+    Err(
+      StatusError::new(ErrorStatus::NOT_FOUND, "missing")
+        .with_detail(Arg::Unsigned(42))
+        .into(),
+    )
   });
   let mut methods = Services::new();
   register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u64>()).unwrap();
@@ -5419,8 +5428,11 @@ async fn failure_log_counts_an_unencodable_detail_apart_from_an_unexpected_error
     let n = count.fetch_add(1, Ordering::Relaxed);
     async move {
       if n < 6 {
-        let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
-        Err(StatusError::new(invalid, "odd detail").with_detail(Arg::Simple(25)).into())
+        Err(
+          StatusError::new(ErrorStatus::INVALID_ARGUMENT, "odd detail")
+            .with_detail(Arg::Simple(25))
+            .into(),
+        )
       } else {
         Err(HandlerError::unexpected("second kind"))
       }
@@ -5574,8 +5586,7 @@ async fn notification_detail_failure_is_logged_once() {
   let (log, _guard) = capture_log();
   let (mut methods, record, _) = notified();
   let handler = Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-    let status = StatusError::new(code, "missing").with_detail(conversion::CheckedItem(0));
+    let status = StatusError::new(ErrorStatus::NOT_FOUND, "missing").with_detail(conversion::CheckedItem(0));
     Err(crate::methods::into_handler_error(status.into(), |detail| {
       pavia_codec::to_value(&detail)
     }))
