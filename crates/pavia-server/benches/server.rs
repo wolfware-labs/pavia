@@ -1278,6 +1278,10 @@ impl Reply {
   fn status(&self) -> Option<i128> {
     integer_at(&self.header, 6)
   }
+
+  fn message(&self) -> Option<&str> {
+    value_at(&self.header, 7)?.as_text()
+  }
 }
 
 fn value_at(header: &ciborium::Value, key: i128) -> Option<&ciborium::Value> {

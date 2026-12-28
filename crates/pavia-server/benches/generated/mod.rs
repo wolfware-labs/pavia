@@ -2,16 +2,16 @@
 mod conversion;
 
 use std::hint::black_box;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use conversion::CheckedItem;
 use criterion::Criterion;
 use pavia_contract::Contract;
-use pavia_proto::data::Codec;
+use pavia_proto::data::{Codec, EncodeError};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
+use pavia_server::methods::{AcceptError, HandlerContext, HandlerError, ItemError, StatusError};
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, service};
 use tokio::runtime::Builder;
 use tokio::sync::mpsc;
@@ -61,7 +61,16 @@ trait Bench {
   ) -> Result<(), HandlerError>;
 }
 
-struct Worker(mpsc::UnboundedSender<u64>);
+struct Worker {
+  ticks: mpsc::UnboundedSender<u64>,
+  refused_input: Mutex<Option<&'static str>>,
+}
+
+fn yield_status(code: StatusCode) -> HandlerError {
+  StatusError::new(ErrorStatus::try_from(code).unwrap(), "item refused")
+    .without_detail()
+    .into()
+}
 
 impl Bench for Worker {
   async fn number(&self, number: u64) -> u64 {
@@ -92,7 +101,7 @@ impl Bench for Worker {
   }
 
   async fn tick(&self, number: u64) {
-    self.0.send(number).unwrap();
+    self.ticks.send(number).unwrap();
   }
 
   async fn count(&self, mut items: Yields<u64>) -> Result<(), HandlerError> {
@@ -103,12 +112,19 @@ impl Bench for Worker {
   }
 
   async fn refuse_item(&self, mut items: Yields<CheckedItem>, case: u32) -> Result<(), HandlerError> {
-    items.send(CheckedItem(case)).await?;
+    match (case, items.send(CheckedItem(case)).await) {
+      (1, Err(ItemError::Encode(EncodeError::TooDeep))) => return Err(yield_status(StatusCode::FailedPrecondition)),
+      (0, Err(ItemError::Typed(_))) => return Err(yield_status(StatusCode::OutOfRange)),
+      (_, result) => result?,
+    }
     Ok(())
   }
 
   async fn not_json(&self, mut items: Yields<f64>) -> Result<(), HandlerError> {
-    items.send(f64::NAN).await?;
+    match items.send(f64::NAN).await {
+      Err(ItemError::Encode(EncodeError::NotJson)) => return Err(yield_status(StatusCode::Aborted)),
+      result => result?,
+    }
     Ok(())
   }
 
@@ -128,8 +144,15 @@ impl Bench for Worker {
   }
 
   async fn upload(&self, mut items: Accepts<u64>) -> Result<u64, HandlerError> {
+    let record_refusal = |error: &AcceptError| {
+      *self.refused_input.lock().unwrap() = Some(match error {
+        AcceptError::Typed(_) => "typed",
+        AcceptError::Undecodable(_) => "undecodable",
+        _ => "other",
+      });
+    };
     let mut total = 0;
-    while items.next().await?.is_some() {
+    while items.next().await.inspect_err(record_refusal)?.is_some() {
       total += 1;
     }
     Ok(total)
@@ -146,18 +169,22 @@ impl Bench for Worker {
 pub(super) fn macro_calls(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().unwrap();
   let (sender, mut ticks) = mpsc::unbounded_channel();
-  let shared = Arc::new(Worker(sender.clone()));
+  let worker = || Worker {
+    ticks: sender.clone(),
+    refused_input: Mutex::new(None),
+  };
+  let shared = Arc::new(worker());
   let register = |service| {
     let mut services = Services::new();
     services.add(service).unwrap();
     services
   };
   let services = Arc::new(register(BenchService::from(Arc::clone(&shared))));
-  let owned = register(BenchService::new(Worker(sender.clone())));
+  let owned = register(BenchService::new(worker()));
   let render = |services: &Services| pavia_server::manifest::render("bench", services).unwrap();
   assert_eq!(render(&services), render(&owned));
   c.bench_function("services/generated/new", |b| {
-    b.iter(|| register(BenchService::new(Worker(sender.clone()))));
+    b.iter(|| register(BenchService::new(worker())));
   });
   c.bench_function("services/generated/shared", |b| {
     b.iter(|| register(BenchService::from(Arc::clone(&shared))));
@@ -178,16 +205,30 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   }
 
   let (mut client, _) = stream_client(&runtime, Arc::clone(&services), Codec::Json);
-  for (name, method, args, code, data) in [
-    ("refused", "bench/number", "[true]", Some(3), ""),
-    ("undecodable", "bench/number", "[", Some(3), ""),
-    ("detail", "bench/fail", "[0]", Some(5), r#""Missing""#),
-    ("without_detail", "bench/fail", "[1]", Some(5), ""),
-    ("unexpected", "bench/fail", "[2]", Some(13), ""),
-    ("bad_detail", "bench/fail", "[3]", Some(13), ""),
-    ("bad_result", "bench/invalid", "[]", Some(13), ""),
-    ("demo", "bench/hello", r#"["Ana"]"#, None, r#""Hello, Ana!""#),
-    ("chat", "bench/say", r#"["general","hello"]"#, None, "null"),
+  for (name, method, args, code, data, message) in [
+    (
+      "undecodable",
+      "bench/number",
+      "[",
+      Some(3),
+      "",
+      Some("arguments do not decode"),
+    ),
+    (
+      "refused",
+      "bench/number",
+      "[true]",
+      Some(3),
+      "",
+      Some("arguments do not match the method signature"),
+    ),
+    ("detail", "bench/fail", "[0]", Some(5), r#""Missing""#, None),
+    ("without_detail", "bench/fail", "[1]", Some(5), "", None),
+    ("unexpected", "bench/fail", "[2]", Some(13), "", None),
+    ("bad_detail", "bench/fail", "[3]", Some(13), "", None),
+    ("bad_result", "bench/invalid", "[]", Some(13), "", None),
+    ("demo", "bench/hello", r#"["Ana"]"#, None, r#""Hello, Ana!""#, None),
+    ("chat", "bench/say", r#"["general","hello"]"#, None, "null", None),
   ] {
     client.stream += 2;
     let stream = client.stream;
@@ -195,21 +236,24 @@ pub(super) fn macro_calls(c: &mut Criterion) {
     let reply = runtime.block_on(client.reply(stream));
     assert_eq!(reply.frame_type, if code.is_some() { ERROR } else { RESULT }, "{name}");
     assert_eq!(reply.status(), code, "{name}");
+    if message.is_some() {
+      assert_eq!(reply.message(), message, "{name}");
+    }
     assert_eq!(reply.data, data.as_bytes(), "{name}");
     c.bench_function(&format!("session/generated/{name}"), |b| {
       b.iter(|| runtime.block_on(client.call(method, black_box(args.as_bytes()), None)));
     });
   }
-  for (name, method, args) in [
-    ("item_too_deep", "bench/refuse_item", "[1]"),
-    ("item_mismatch_yield", "bench/refuse_item", "[0]"),
-    ("item_not_json", "bench/not_json", "[]"),
+  for (name, method, args, code) in [
+    ("item_too_deep", "bench/refuse_item", "[1]", 9),
+    ("item_mismatch_yield", "bench/refuse_item", "[0]", 11),
+    ("item_not_json", "bench/not_json", "[]", 10),
   ] {
     client.stream += 2;
     let stream = client.stream;
     runtime.block_on(client.send(shaped_call(stream, method, 0x01, args.as_bytes())));
     let reply = runtime.block_on(client.reply(stream));
-    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)), "{name}");
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)), "{name}");
     c.bench_function(&format!("session/generated/{name}"), |b| {
       b.iter(|| runtime.block_on(client.stream_with(method, black_box(args.as_bytes()))));
     });
@@ -235,24 +279,26 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   c.bench_function("session/generated/client_stream", |b| {
     b.iter(|| runtime.block_on(client_stream_round(&mut client)));
   });
-  let mut measure_input = |name: &str, method: &str, args: &[u8], item: &[u8], code| {
+  let mut measure_input = |name: &str, method: &str, args: &[u8], item: &[u8], code, refusal: Option<&str>| {
     let mut send_item = || {
       runtime.block_on(async {
         let stream = client.upload(method, args, &[item], false).await;
         client.reply(stream).await
       })
     };
+    *shared.refused_input.lock().unwrap() = None;
     let reply = send_item();
+    assert_eq!(shared.refused_input.lock().unwrap().take(), refusal, "{name}");
     assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)), "{name}");
     c.bench_function(&format!("session/generated/{name}"), |b| b.iter(&mut send_item));
   };
-  measure_input("item_mismatch", "bench/upload", &[0x80], &[0xf5], 3);
-  measure_input("item_undecodable", "bench/upload", &[0x80], &[0x18], 3);
-  measure_input("conversion_limit", "bench/convert", &[0x80], &[1], 3);
-  measure_input("conversion_fault", "bench/convert", &[0x80], &[0], 13);
+  measure_input("item_mismatch", "bench/upload", &[0x80], &[0xf5], 3, Some("typed"));
+  measure_input("item_undecodable", "bench/upload", &[0x80], &[0x18], 3, Some("undecodable"));
+  measure_input("conversion_limit", "bench/convert", &[0x80], &[1], 3, None);
+  measure_input("conversion_fault", "bench/convert", &[0x80], &[0], 13, None);
   with_silent_panics(|| {
-    measure_input("conversion_panic", "bench/interrupted", &[0x81, 0xf4], &[0], 13);
-    measure_input("conversion_drop_panic", "bench/interrupted", &[0x81, 0xf5], &[0], 13);
+    measure_input("conversion_panic", "bench/interrupted", &[0x81, 0xf4], &[0], 13, None);
+    measure_input("conversion_drop_panic", "bench/interrupted", &[0x81, 0xf5], &[0], 13, None);
   });
 
   assert_eq!(runtime.block_on(bidi_echo_round(&mut client)), BIDI_ITEMS);
