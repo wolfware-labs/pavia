@@ -1138,6 +1138,28 @@ async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
 }
 
 #[tokio::test]
+async fn typed_yields_report_the_codec_failure_of_an_unencodable_item() {
+  struct AnyItem;
+
+  impl Contract for AnyItem {
+    fn name() -> String {
+      "any".into()
+    }
+
+    fn contract_type(_: &mut pavia_contract::TypeTable) -> Type {
+      Type::from(Primitive::Any)
+    }
+  }
+
+  let value = Value::Map(vec![
+    (Value::Text("k".into()), Value::Unsigned(1)),
+    (Value::Text("k".into()), Value::Unsigned(2)),
+  ]);
+  let error = typed_yield_error::<AnyItem>(Codec::Cbor, value).await;
+  assert!(matches!(error, ItemError::Encode(EncodeError::DuplicateKey)), "{error:?}");
+}
+
+#[tokio::test]
 async fn typed_yields_refuse_a_too_deep_item_as_an_encode_failure() {
   #[derive(Contract)]
   struct Nest {
