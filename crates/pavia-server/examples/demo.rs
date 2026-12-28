@@ -277,6 +277,7 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
   use pavia_server::proto::data::Value;
+  use pavia_server::proto::error::ErrorStatus;
   use pavia_server::service::ServiceError;
 
   use super::{
@@ -342,7 +343,7 @@ mod tests {
   fn refuses_an_empty_name_with_its_variant_as_the_detail() {
     assert_eq!(
       NameError::Empty.into_status(),
-      invalid_argument("the name is empty".to_owned()).with_detail(NameError::Empty)
+      StatusError::new(ErrorStatus::INVALID_ARGUMENT, "the name is empty").with_detail(NameError::Empty)
     );
   }
 
