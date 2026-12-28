@@ -2934,9 +2934,8 @@ async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
   assert!(logged.contains("stream=2"), "{logged}");
 }
 
-async fn handler_status(code: StatusCode) -> Answer {
+async fn handler_status(status: ErrorStatus) -> Answer {
   let mut methods = Services::new();
-  let status = ErrorStatus::try_from(code).unwrap();
   let handler = Handler::fallible(0, move |_| async move {
     Err(StatusError::new(status, "handler failed").without_detail().into())
   });
@@ -2951,12 +2950,12 @@ async fn handler_status(code: StatusCode) -> Answer {
 
 #[tokio::test]
 async fn answers_a_handler_resource_exhausted_without_nx() {
-  assert_error(&handler_status(StatusCode::ResourceExhausted).await, 2, 8);
+  assert_error(&handler_status(ErrorStatus::RESOURCE_EXHAUSTED).await, 2, 8);
 }
 
 #[tokio::test]
 async fn answers_a_handler_invalid_argument_without_nx() {
-  assert_error(&handler_status(StatusCode::InvalidArgument).await, 2, 3);
+  assert_error(&handler_status(ErrorStatus::INVALID_ARGUMENT).await, 2, 3);
 }
 
 #[tokio::test]
