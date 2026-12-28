@@ -57,7 +57,8 @@ pub use value::{
 #[doc(hidden)]
 pub mod __private {
   pub use crate::value::{
-    Chosen, FieldReader, FieldWriter, ItemReader, ItemWriter, Payload, read_record, read_tuple, read_variant, write_catch_all,
-    write_payload, write_record, write_tuple, write_unit,
+    Choice, Chosen, Extras, FieldReader, FieldShape, FieldTable, FieldValue, FieldWriter, Form, ItemReader, ItemWriter, Keys,
+    OwnedForm, Payload, Reading, Record, Step, Variant, VariantShape, VariantTable, read_record, read_tuple, read_variant,
+    write_catch_all, write_payload, write_record, write_tuple, write_unit,
   };
 }
