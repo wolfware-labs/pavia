@@ -148,6 +148,20 @@ impl TypedError {
     &self.problem
   }
 
+  /// Classifies the problem by how the caller can handle it.
+  #[must_use]
+  pub const fn kind(&self) -> ErrorKind {
+    match self.problem {
+      Problem::Decode(error) => ErrorKind::Undecodable(error),
+      Problem::TooDeep | Problem::Encode(data::EncodeError::TooDeep) | Problem::Value(ValueError::TooDeep) => {
+        ErrorKind::TooDeep
+      }
+      Problem::Encode(error) => ErrorKind::Unencodable(error),
+      Problem::Value(ValueError::OverBudget) => ErrorKind::OverBudget,
+      Problem::Value(_) | Problem::Tag(_) | Problem::UnknownType(_) => ErrorKind::Mismatch,
+    }
+  }
+
   /// Returns the codec error in [`Problem::Encode`] or [`data::EncodeError::TooDeep`] for [`Problem::TooDeep`].
   ///
   /// Returns `None` if the value does not fit its type or the error came from [`decode`].
@@ -199,6 +213,25 @@ pub enum Problem {
   /// path from its root than that limit (§12.3, §5.4.1, [`DataLimits::admits_depth`]).
   #[error("value nests deeper than the depth limit")]
   TooDeep,
+}
+
+/// How a caller can handle a [`TypedError`]. [`Problem`] gives the exact cause.
+///
+/// Each new [`ValueError`] variant needs a classification in [`TypedError::kind`].
+/// Unrecognized variants fall back to [`Self::Mismatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErrorKind {
+  /// The data section does not decode to one value within the session's limits.
+  Undecodable(data::DecodeError),
+  /// The value has no form in the codec. [`TypedError::kind`] reports depth limits as [`Self::TooDeep`].
+  Unencodable(data::EncodeError),
+  /// The value exceeds the depth every receiver accepts or the conversion's nesting limit.
+  TooDeep,
+  /// The converted value would exceed its storage allowance.
+  OverBudget,
+  /// The value does not fit its contract type.
+  Mismatch,
 }
 
 /// The form a value takes once `ref`s, aliases and the options around it are followed.

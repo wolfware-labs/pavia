@@ -167,6 +167,8 @@ pub enum Node<V> {
 }
 
 /// Why a Rust value and its normalized form could not be converted.
+///
+/// Each new variant needs a classification in `pavia_codec::TypedError::kind`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ValueError {

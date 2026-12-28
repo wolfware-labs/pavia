@@ -3,7 +3,7 @@ use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, T
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
 use proptest::prelude::*;
 
-use super::{Problem, TypedError, cbor_order, decode, encode, scalar};
+use super::{ErrorKind, Problem, TypedError, cbor_order, decode, encode, scalar};
 
 fn primitive(primitive: Primitive) -> Type {
   Type::from(primitive)
@@ -146,6 +146,53 @@ fn classifies_each_problem_as_a_mismatch_or_a_codec_failure() {
 }
 
 #[test]
+fn kind_sorts_each_problem_by_how_a_caller_answers_it() {
+  let cases = [
+    (
+      Problem::Decode(DecodeError::Malformed),
+      ErrorKind::Undecodable(DecodeError::Malformed),
+    ),
+    (
+      Problem::Decode(DecodeError::TooDeep),
+      ErrorKind::Undecodable(DecodeError::TooDeep),
+    ),
+    (
+      Problem::Encode(EncodeError::DuplicateKey),
+      ErrorKind::Unencodable(EncodeError::DuplicateKey),
+    ),
+    (
+      Problem::Encode(EncodeError::NotJson),
+      ErrorKind::Unencodable(EncodeError::NotJson),
+    ),
+    (
+      Problem::Encode(EncodeError::ReservedSimpleValue),
+      ErrorKind::Unencodable(EncodeError::ReservedSimpleValue),
+    ),
+    (Problem::Encode(EncodeError::TooDeep), ErrorKind::TooDeep),
+    (Problem::TooDeep, ErrorKind::TooDeep),
+    (Problem::Value(ValueError::TooDeep), ErrorKind::TooDeep),
+    (Problem::Value(ValueError::OverBudget), ErrorKind::OverBudget),
+    (Problem::Value(ValueError::Expected("u64")), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::OutOfRange("u8")), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::DuplicateKey("id".into())), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::MissingField("id".into())), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::UnknownField("id".into())), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::UnknownVariant("Idle".into())), ErrorKind::Mismatch),
+    (
+      Problem::Value(ValueError::TupleLength { expected: 1, found: 2 }),
+      ErrorKind::Mismatch,
+    ),
+    (Problem::Value(ValueError::CatchAllNotEncodable), ErrorKind::Mismatch),
+    (Problem::Tag(1), ErrorKind::Mismatch),
+    (Problem::UnknownType("Event".into()), ErrorKind::Mismatch),
+  ];
+  for (problem, expected) in cases {
+    let error = TypedError::new(problem);
+    assert_eq!(error.kind(), expected, "{error:?}");
+  }
+}
+
+#[test]
 fn classifies_refusals_from_encode_and_decode() {
   let types = Types::new();
   let unsigned = primitive(Primitive::U64);
@@ -153,20 +200,28 @@ fn classifies_refusals_from_encode_and_decode() {
   let list = (0..17).fold(any.clone(), |inner, _| Type::List(Box::new(inner)));
   let nan = Value::Float(f64::NAN);
   let cases = [
-    (&unsigned, Value::Bool(true), Codec::Cbor, None),
+    (&unsigned, Value::Bool(true), Codec::Cbor, None, ErrorKind::Mismatch),
     (
       &primitive(Primitive::F64),
       nan.clone(),
       Codec::Json,
       Some(EncodeError::NotJson),
+      ErrorKind::Unencodable(EncodeError::NotJson),
     ),
-    (&any, Value::Array(vec![nan]), Codec::Json, Some(EncodeError::NotJson)),
-    (&any, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep)),
-    (&list, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep)),
+    (
+      &any,
+      Value::Array(vec![nan]),
+      Codec::Json,
+      Some(EncodeError::NotJson),
+      ErrorKind::Unencodable(EncodeError::NotJson),
+    ),
+    (&any, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep), ErrorKind::TooDeep),
+    (&list, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep), ErrorKind::TooDeep),
   ];
-  for (ty, value, codec, expected) in cases {
+  for (ty, value, codec, expected, kind) in cases {
     let error = encode(ty, &types, &value, codec).unwrap_err();
     assert_eq!((error.encode_failure(), error.decode_failure()), (expected, None), "{ty:?}");
+    assert_eq!(error.kind(), kind, "{ty:?}");
   }
 
   let limits = DataLimits::default();
@@ -177,6 +232,7 @@ fn classifies_refusals_from_encode_and_decode() {
   for (bytes, limits) in [([0x18], &limits), ([0x01], &small)] {
     let expected = data::decode(&bytes, Codec::Cbor, limits).unwrap_err();
     let error = decode(&unsigned, &types, &bytes, Codec::Cbor, limits).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Undecodable(expected), "{bytes:?}");
     assert_eq!(
       (error.encode_failure(), error.decode_failure()),
       (None, Some(expected)),
@@ -184,6 +240,7 @@ fn classifies_refusals_from_encode_and_decode() {
     );
   }
   let error = decode(&unsigned, &types, &[0x61, b'x'], Codec::Cbor, &limits).unwrap_err();
+  assert_eq!(error.kind(), ErrorKind::Mismatch);
   assert_eq!((error.encode_failure(), error.decode_failure()), (None, None));
 }
 
