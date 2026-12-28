@@ -417,33 +417,28 @@ test("accepts a lockstep sibling with a renamed exact dependency", (t) => {
   }).pass(update);
 });
 
+function pinError(file) {
+  const message = "pavia-codec needs an exact version requirement on pavia-contract to use its __private";
+  return new RegExp("^" + RegExp.escape("codec/" + file + ": " + message) + "$", "m");
+}
+
 for (const version of ["=0.0", ">=0.0.0", "^0.0.0", "0.0.0"]) {
   test("refuses a lockstep sibling without an exact pin " + version, (t) => {
     const { refuse } = codecFixture(t, { version });
-    refuse(
-      /codec\/src\/lib\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private/,
-      update,
-    );
+    refuse(pinError("src/lib.rs"), update);
   });
 }
 
-const libraryPinError =
-  /^codec\/src\/lib\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private$/m;
-
 test("refuses a lockstep sibling with a path-only dependency", (t) => {
-  codecFixture(t, { dependency: 'pavia-contract = { path = ".." }' }).refuse(libraryPinError, update);
+  codecFixture(t, { dependency: 'pavia-contract = { path = ".." }' }).refuse(pinError("src/lib.rs"), update);
 });
 
-for (const [file, reason] of [
-  ["src/lib.rs", libraryPinError],
-  ["tests/use.rs",
-    /^codec\/tests\/use\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private$/m],
-]) {
+for (const file of ["src/lib.rs", "tests/use.rs"]) {
   test("refuses a loose lockstep dev dependency beside an exact pin in " + file, (t) => {
     codecFixture(t, {
       file,
       devDependency: 'pavia-contract = { path = "..", version = "=0.0" }',
-    }).refuse(reason, update);
+    }).refuse(pinError(file), update);
   });
 }
 
