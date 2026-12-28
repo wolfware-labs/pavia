@@ -206,7 +206,8 @@ pub enum ValueError {
   /// The destination storage would exceed its allowance.
   #[error("converted value exceeds the storage limit")]
   OverBudget,
-  /// The conversion crossed a nesting limit.
+  /// A conversion exceeded its nesting limit or the encoding walk exceeded the depth
+  /// every receiver accepts.
   #[error("value nests deeper than the depth limit")]
   TooDeep,
 }

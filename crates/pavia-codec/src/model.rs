@@ -12,7 +12,7 @@ const MAX_VALUE_DEPTH: usize = 2 * DEPTH_CEILING;
 /// The codec reports conversion failures through [`crate::Problem::Value`].
 /// Writing a catch-all returns [`ValueError::CatchAllNotEncodable`]. A value the model cannot
 /// represent returns [`ValueError::Expected`] or [`ValueError::OutOfRange`]. Excessive nesting
-/// returns [`ValueError::TooDeep`].
+/// returns [`ValueError::TooDeep`], classified as [`crate::ErrorKind::TooDeep`] just as in [`crate::encode`].
 /// Custom [`ContractValue`] implementations can return other [`ValueError`] variants.
 pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
   convert(DataLimits::peer(), |context| context.write(value))

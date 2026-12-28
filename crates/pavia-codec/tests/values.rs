@@ -3,7 +3,7 @@ mod common;
 use std::collections::{BTreeMap, HashMap};
 
 use common::{Case, cases, same};
-use pavia_codec::{Problem, decode, encode, from_value, to_value};
+use pavia_codec::{ErrorKind, Problem, decode, encode, from_value, to_value};
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
 use pavia_contract::{Bytes, Contract, ContractValue, Node, Timestamp, TypeTable, Uuid, ValueContext, ValueError, ValueModel};
 use pavia_proto::data::{Codec, DataLimits, Value};
@@ -146,8 +146,7 @@ fn rejects_wrong_forms() {
     let err = from_value::<MessageId>(value, DataLimits::default()).unwrap_err();
     assert_eq!(err.at(), "$");
     assert!(matches!(err.problem(), Problem::Value(ValueError::Expected(_))));
-    assert_eq!(err.encode_failure(), None);
-    assert_eq!(err.decode_failure(), None);
+    assert_eq!(err.kind(), ErrorKind::Mismatch);
   }
 }
 

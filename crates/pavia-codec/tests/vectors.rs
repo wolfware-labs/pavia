@@ -68,7 +68,7 @@ fn encode_reason(problem: &Problem) -> Option<&'static str> {
     Problem::Encode(EncodeError::DuplicateKey) => Some("duplicate key"),
     Problem::Value(ValueError::OutOfRange(_)) => Some("out of range"),
     Problem::Value(ValueError::UnknownVariant(_)) => Some("unknown variant"),
-    Problem::TooDeep => Some("too deep"),
+    Problem::Value(ValueError::TooDeep) => Some("too deep"),
     _ => None,
   }
 }
