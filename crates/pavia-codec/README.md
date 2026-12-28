@@ -31,7 +31,7 @@ fn main() {
 
 It prints `"18446744073709551615"`. `encode` refuses a value that does not fit its type, and `decode` refuses an encoding the type does not allow, such as an integer out of range or a duplicate key.
 
-Use `TypedError::kind()` to distinguish codec failures, conversion limits and type mismatches. Both `to_value` and `encode` report excessive nesting as `ErrorKind::TooDeep`. A depth limit on incoming bytes produces `ErrorKind::Undecodable(DecodeError::TooDeep)`.
+Use `TypedError::kind()` to distinguish codec failures, conversion limits and type mismatches. `to_value`, `from_value` and `encode` report excessive nesting as `ErrorKind::TooDeep`. A depth limit on incoming bytes produces `ErrorKind::Undecodable(DecodeError::TooDeep)`.
 
 ## Status
 
