@@ -19,8 +19,13 @@ mod inner {
 }
 pub use inner::Export as Visible;
 pub trait OptionField: sealed::Sealed {}
-pub trait FieldTable: sealed::Sealed {}
-pub trait VariantTable: sealed::Sealed {}
+mod tables {
+    use crate::sealed;
+    #[doc(hidden)]
+    pub trait FieldTable: sealed::Sealed {}
+    #[doc(hidden)]
+    pub trait VariantTable: sealed::Sealed {}
+}
 pub trait MapKey: sealed::Sealed {
     #[doc(hidden)]
     fn bind(&self, token: inner::Token);
@@ -28,6 +33,7 @@ pub trait MapKey: sealed::Sealed {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::inner::Token;
+    pub use crate::tables::{FieldTable, VariantTable};
 }
 pub fn generic<T: Clone>(_: T) {}
 `;
@@ -85,6 +91,7 @@ function workspace(t, { peer = false, expansion = true, server = false } = {}) {
   write("docs/design/public-api.md", page);
   write("src/lib.rs", server ? serverSource : source);
   write("tests/raw.rs", server ? "" : "use pavia_contract::__private::Token;");
+  if (!server) write("tests/tables.rs", "use pavia_contract::__private::{FieldTable, VariantTable};");
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd, env });
   const run = (overrides = {}, dir = ".", args = []) => {
     const options = { cwd: join(cwd, dir), env: { ...env, ...overrides }, encoding: "utf8" };
@@ -278,10 +285,6 @@ for (const [problem, change, reason] of [
   ["a hidden primitive", source.replace("token: inner::Token", "token: u8"), /pavia-contract: forbidden hidden item bind/],
   ["missing seal", source.replace("trait MapKey: sealed::Sealed", "trait MapKey"),
     /pavia-contract: expected sealed trait MapKey/],
-  ["missing FieldTable seal", source.replace("trait FieldTable: sealed::Sealed", "trait FieldTable"),
-    /pavia-contract: expected sealed trait FieldTable/],
-  ["missing VariantTable seal", source.replace("trait VariantTable: sealed::Sealed", "trait VariantTable"),
-    /pavia-contract: expected sealed trait VariantTable/],
   ["public seal", source.replace("mod sealed", "pub mod sealed"), /pavia-contract: expected sealed trait MapKey/],
   ["aliased seal", source + "pub use sealed::Sealed as Marker;", /pavia-contract: expected sealed trait MapKey/],
   ["receiver alone", source.replace(", token: inner::Token", ""), /pavia-contract: forbidden hidden item bind/],
@@ -296,6 +299,33 @@ for (const [problem, change, reason] of [
     refuse(reason, update);
   });
 }
+
+test("accepts the hidden hub tables", (t) => {
+  const { pass } = workspace(t);
+  pass(update);
+  pass();
+});
+
+for (const name of ["FieldTable", "VariantTable"]) {
+  test("requires the sealed hub table " + name, (t) => {
+    const { write, refuse } = workspace(t);
+    const reason = "pavia-contract: expected sealed trait " + name;
+    write("src/lib.rs", source + "pub use tables::" + name + ";");
+    refuse(new RegExp(reason + " only in __private"), update);
+    write("src/lib.rs", source.replace("trait " + name + ": sealed::Sealed", "trait " + name));
+    refuse(new RegExp(reason + "$", "m"), update);
+  });
+}
+
+test("keeps hub tables on public types out of the listing", (t) => {
+  const { write, pass, listing } = workspace(t);
+  write("src/lib.rs", source + "pub struct Row; impl sealed::Sealed for Row {} impl tables::FieldTable for Row {}");
+  pass(update);
+  pass();
+  const api = readFileSync(listing, "utf8");
+  assert.match(api, /pub struct pavia_contract::Row/);
+  assert.doesNotMatch(api, /FieldTable|VariantTable/);
+});
 
 test("expansion skips a test-only member", (t) => {
   const { cwd, write, pass, root } = workspace(t);

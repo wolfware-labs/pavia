@@ -79,9 +79,15 @@ of restriction to R4 and still leave those callers exposed to signature changes 
 
 Callers may name `pavia_contract::MapKey` and `pavia_contract::OptionField`. Each trait requires
 `mapping::sealed::Sealed`, which has no public path. Keep that restriction when changing the traits
-or re-exporting their bounds. `FieldTable` and `VariantTable` require the private
-`value::shape::sealed::Sealed` bound. Callers use `Record` and `Choice` as tables and can implement
-`Contract`, `ContractValue` and `ValueModel` for their own types.
+or re-exporting their bounds. Callers can implement `Contract`, `ContractValue` and `ValueModel`
+for their own types.
+
+Amended 2026-12-27 (#541). pavia-contract exposes `FieldTable` and `VariantTable` only through
+its `__private` module, alongside `Record`, `Choice` and the other shape types. Both traits
+require the private `value::shape::sealed::Sealed` bound. Mark them with `#[doc(hidden)]` so
+rustdoc omits their implementations on public schema types. The check verifies the same
+restrictions as for the sealed server traits in R2. As R3 records, `ValueModel` remains open
+to implementations as the conversion design evolves in #536 and #514.
 
 Amended 2026-12-20 (#218). The service and client macros implement `Service` in the application
 crate. A private supertrait would prevent those implementations. Rust gives generated code the

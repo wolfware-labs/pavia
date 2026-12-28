@@ -52,9 +52,12 @@ Amended 2026-12-25 (#499). A hand-written `Contract` can describe a schema witho
 values. The derive emits both `Contract` and `ContractValue` from one set of attributes.
 Both traits live in `pavia-contract`, which can implement them for standard library types.
 
-The derive's operations are hidden. Its `Record` and `Choice` tables are public. The typed
-codec uses the schema as its table. Both use `Form` to check one layer and
-`Step` to format error paths. The codec carries the contract's `ValueError` in `Problem::Value`.
+Amended 2026-12-27 (#541). The public conversion API consists of `ContractValue`, `ValueContext`,
+`ValueModel`, `Node` and `ValueError`. The derive's operations and its `Record` and `Choice` tables
+are hidden. The typed codec takes its tables from the schema. It shares `Form`, `OwnedForm` and
+`Step` with the derive through the contract's hidden module under [R3](public-api.md#r3-callers).
+The first two check one layer of a borrowed or owned value. Each `Step` formats one part of an error path.
+The codec carries the contract's `ValueError` in `Problem::Value`.
 A wire decoder can discard an unknown open-enum payload. The normalized conversion accepts
 only the remaining name, and the encoder refuses the catch-all.
 

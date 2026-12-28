@@ -49,10 +49,7 @@ pub use mapping::{Contract, MapKey, OptionField, OptionValue};
 pub use pavia_macros::Contract;
 pub use scalar::{Bytes, Timestamp, Uuid};
 pub use table::{TypeError, TypeTable};
-pub use value::{
-  Choice, ContractValue, Extras, FieldShape, FieldTable, FieldValue, Form, Keys, Node, OwnedForm, Reading, Record, Step,
-  ValueContext, ValueError, ValueModel, Variant, VariantShape, VariantTable,
-};
+pub use value::{ContractValue, Node, ValueContext, ValueError, ValueModel};
 
 #[doc(hidden)]
 pub mod __private {
