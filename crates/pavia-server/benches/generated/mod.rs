@@ -10,7 +10,6 @@ use criterion::Criterion;
 use pavia_contract::Contract;
 use pavia_proto::data::{Codec, EncodeError};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_server::methods::{AcceptError, HandlerContext, HandlerError, ItemError, StatusError};
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, service};
 use tokio::runtime::Builder;
@@ -67,10 +66,8 @@ struct Worker {
   refused_input: Mutex<Option<&'static str>>,
 }
 
-fn yield_status(code: StatusCode) -> HandlerError {
-  StatusError::new(ErrorStatus::try_from(code).unwrap(), "item refused")
-    .without_detail()
-    .into()
+fn yield_status(status: ErrorStatus) -> HandlerError {
+  StatusError::new(status, "item refused").without_detail().into()
 }
 
 impl Bench for Worker {
@@ -116,8 +113,8 @@ impl Bench for Worker {
 
   async fn refuse_item(&self, mut items: Yields<CheckedItem>, case: u32) -> Result<(), HandlerError> {
     match (case, items.send(CheckedItem(case)).await) {
-      (1, Err(ItemError::Encode(EncodeError::TooDeep))) => return Err(yield_status(StatusCode::FailedPrecondition)),
-      (0, Err(ItemError::Typed(_))) => return Err(yield_status(StatusCode::OutOfRange)),
+      (1, Err(ItemError::Encode(EncodeError::TooDeep))) => return Err(yield_status(ErrorStatus::FAILED_PRECONDITION)),
+      (0, Err(ItemError::Typed(_))) => return Err(yield_status(ErrorStatus::OUT_OF_RANGE)),
       (_, result) => result?,
     }
     Ok(())
@@ -125,7 +122,7 @@ impl Bench for Worker {
 
   async fn not_json(&self, mut items: Yields<f64>) -> Result<(), HandlerError> {
     match items.send(f64::NAN).await {
-      Err(ItemError::Encode(EncodeError::NotJson)) => return Err(yield_status(StatusCode::Aborted)),
+      Err(ItemError::Encode(EncodeError::NotJson)) => return Err(yield_status(ErrorStatus::ABORTED)),
       result => result?,
     }
     Ok(())
