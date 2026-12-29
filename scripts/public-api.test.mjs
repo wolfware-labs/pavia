@@ -715,6 +715,8 @@ for (const [problem, change] of [
   ["another module's seal", serverSource.replace("mod sealed { pub trait Sealed {} }", "use crate::sealed;") +
     "mod sealed { pub trait Sealed {} }"],
   ["private module", serverSource.replace("pub mod websocket", "mod websocket") + "pub use websocket::Accept;"],
+  ["hidden trait", serverSource.replace("pub trait Accept", "#[doc(hidden)] pub trait Accept")],
+  ["hidden module", serverSource.replace("pub mod websocket", "#[doc(hidden)] pub mod websocket")],
   ["root namesake", serverSource.replace("pub mod websocket", "pub mod other") +
     "mod sealed { pub trait Sealed {} } pub trait Accept: sealed::Sealed {}"],
 ]) {
