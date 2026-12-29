@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::methods::StatusError;
@@ -18,9 +17,12 @@ use serde_json::json;
 
 fn not_found() -> Handler {
   Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
     let detail = Value::Map(vec![(Value::Text("id".into()), Value::Text("u1".into()))]);
-    Err(StatusError::new(code, "no such user").with_detail(detail).into())
+    Err(
+      StatusError::new(ErrorStatus::NOT_FOUND, "no such user")
+        .with_detail(detail)
+        .into(),
+    )
   })
 }
 

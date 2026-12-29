@@ -1,6 +1,6 @@
 use pavia_server::contract::Contract;
 use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
-use pavia_server::proto::{error::ErrorStatus, registry::StatusCode};
+use pavia_server::proto::error::ErrorStatus;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
 
 #[derive(Contract)]
@@ -13,7 +13,7 @@ enum State {
 
 impl ServiceError for State {
   fn into_status(self) -> StatusError<Self> {
-    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing").with_detail(self)
+    StatusError::new(ErrorStatus::NOT_FOUND, "missing").with_detail(self)
   }
 }
 

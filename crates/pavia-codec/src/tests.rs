@@ -972,7 +972,8 @@ fn map_reads_propagate_a_key_the_model_cannot_move() {
   use std::collections::BTreeMap;
 
   use super::model::DataModel;
-  use pavia_contract::{Node, OwnedForm, ValueContext, ValueModel};
+  use pavia_contract::__private::OwnedForm;
+  use pavia_contract::{Node, ValueContext, ValueModel};
 
   struct Inconsistent;
 
@@ -1036,7 +1037,8 @@ fn map_reads_propagate_a_key_the_model_cannot_move() {
 #[test]
 fn form_of_agrees_with_split() {
   use super::model::{DataModel, form_of};
-  use pavia_contract::{Form, OwnedForm, ValueModel};
+  use pavia_contract::__private::{Form, OwnedForm};
+  use pavia_contract::ValueModel;
 
   for value in [
     Value::Tag(42, Box::new(Value::Null)),

@@ -10,7 +10,6 @@ use criterion::Criterion;
 use pavia_contract::Contract;
 use pavia_proto::data::Codec;
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, service};
 use tokio::runtime::Builder;
@@ -18,7 +17,7 @@ use tokio::sync::mpsc;
 
 use super::{
   BIDI_ITEMS, END, ERROR, ITEM, ITEMS, PanicOnDrop, RESULT, bidi_echo_round, call, client_notification, client_stream_round,
-  stream_client, with_silent_panics,
+  stream_client, value_at, with_silent_panics,
 };
 
 #[derive(Contract)]
@@ -35,13 +34,14 @@ impl ServiceError for Lookup {
       Self::Missing => "missing",
       Self::Unknown(name) => name.as_str(),
     };
-    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), message).with_detail(self)
+    StatusError::new(ErrorStatus::NOT_FOUND, message).with_detail(self)
   }
 }
 
 #[service(rename = "bench")]
 trait Bench {
   async fn number(&self, number: u64) -> u64;
+  async fn checked(&self, value: CheckedItem) -> u32;
   async fn fail(&self, case: u32) -> Result<(), HandlerError<Lookup>>;
   async fn invalid(&self) -> Lookup;
   async fn hello(&self, name: String) -> String;
@@ -66,12 +66,14 @@ impl Bench for Worker {
     number
   }
 
+  async fn checked(&self, value: CheckedItem) -> u32 {
+    value.0
+  }
+
   async fn fail(&self, case: u32) -> Result<(), HandlerError<Lookup>> {
     Err(match case {
       0 => Lookup::Missing.into_status().into(),
-      1 => StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing")
-        .without_detail()
-        .into(),
+      1 => StatusError::new(ErrorStatus::NOT_FOUND, "missing").without_detail().into(),
       2 => HandlerError::unexpected("failed lookup"),
       _ => Lookup::Unknown("Missing".into()).into_status().into(),
     })
@@ -168,6 +170,7 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   let (mut client, _) = stream_client(&runtime, Arc::clone(&services), Codec::Json);
   for (name, method, args, code, data) in [
     ("refused", "bench/number", "[true]", Some(3), ""),
+    ("arguments_over_limit", "bench/checked", "[1]", Some(3), ""),
     ("detail", "bench/fail", "[0]", Some(5), r#""Missing""#),
     ("without_detail", "bench/fail", "[1]", Some(5), ""),
     ("unexpected", "bench/fail", "[2]", Some(13), ""),
@@ -182,6 +185,13 @@ pub(super) fn macro_calls(c: &mut Criterion) {
     let reply = runtime.block_on(client.reply(stream));
     assert_eq!(reply.frame_type, if code.is_some() { ERROR } else { RESULT }, "{name}");
     assert_eq!(reply.status(), code, "{name}");
+    if name == "arguments_over_limit" {
+      assert_eq!(
+        value_at(&reply.header, 7).and_then(ciborium::Value::as_text),
+        Some("arguments exceed conversion limits"),
+        "{name}"
+      );
+    }
     assert_eq!(reply.data, data.as_bytes(), "{name}");
     c.bench_function(&format!("session/generated/{name}"), |b| {
       b.iter(|| runtime.block_on(client.call(method, black_box(args.as_bytes()), None)));

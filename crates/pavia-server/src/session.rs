@@ -398,20 +398,17 @@ struct Refusal {
 }
 
 impl Refusal {
-  fn new(code: StatusCode, msg: impl Into<String>) -> Self {
-    Self {
-      status: ErrorStatus::try_from(code).expect("a refusal cannot be OK"),
-      msg: msg.into(),
-    }
+  fn new(status: ErrorStatus, msg: impl Into<String>) -> Self {
+    Self { status, msg: msg.into() }
   }
 
   fn denied(principal: &Principal) -> Self {
-    let code = if principal.is_anonymous() {
-      StatusCode::Unauthenticated
+    let status = if principal.is_anonymous() {
+      ErrorStatus::UNAUTHENTICATED
     } else {
-      StatusCode::PermissionDenied
+      ErrorStatus::PERMISSION_DENIED
     };
-    Self::new(code, "not allowed to call this method")
+    Self::new(status, "not allowed to call this method")
   }
 }
 
@@ -497,21 +494,21 @@ fn validate_call<'m>(
   idempotency: bool,
 ) -> Result<(&'m MethodName, &'m MethodEntry<Handler>, Vec<Value>), Refusal> {
   let Some((name, method)) = methods.server_entry(&call.method) else {
-    return Err(Refusal::new(StatusCode::Unimplemented, "unknown method"));
+    return Err(Refusal::new(ErrorStatus::UNIMPLEMENTED, "unknown method"));
   };
   let Kind::Call { shape, .. } = method.kind() else {
-    return Err(Refusal::new(StatusCode::InvalidArgument, "method takes NOTIFY, not CALL"));
+    return Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "method takes NOTIFY, not CALL"));
   };
   if Shape::try_from(call.shape) != Ok(shape) {
-    return Err(Refusal::new(StatusCode::InvalidArgument, "shape does not match the method"));
+    return Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "shape does not match the method"));
   }
   if !method.handler().serves(shape) {
     let msg = format!("the handler does not serve {} calls", manifest_shape(shape).name());
-    return Err(Refusal::new(StatusCode::Unimplemented, msg));
+    return Err(Refusal::new(ErrorStatus::UNIMPLEMENTED, msg));
   }
   let arguments = arguments(&call.data, codec, limits, method)?;
   if idempotency && idempotency_key_length(call).is_some_and(|length| length > MAX_IDEMPOTENCY_KEY) {
-    return Err(Refusal::new(StatusCode::InvalidArgument, "idempotency key above 128 bytes"));
+    return Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "idempotency key above 128 bytes"));
   }
   Ok((name, method, arguments))
 }
@@ -521,10 +518,10 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
     return match pavia_codec::decode(&typing.params, &typing.types, data, codec, limits) {
       Ok(Value::Array(arguments)) => Ok(arguments),
       Err(error) if error.decode_failure().is_some() => {
-        Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode"))
+        Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "arguments do not decode"))
       }
       _ => Err(Refusal::new(
-        StatusCode::InvalidArgument,
+        ErrorStatus::INVALID_ARGUMENT,
         "arguments do not match the method signature",
       )),
     };
@@ -532,12 +529,12 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
   let handler = method.handler();
   let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
-    Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
-    Err(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode")),
+    Ok(_) => return Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "arguments are not an array")),
+    Err(_) => return Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, "arguments do not decode")),
   };
   if arguments.len() != handler.params() {
     let msg = format!("expected {} arguments, got {}", handler.params(), arguments.len());
-    return Err(Refusal::new(StatusCode::InvalidArgument, msg));
+    return Err(Refusal::new(ErrorStatus::INVALID_ARGUMENT, msg));
   }
   Ok(arguments)
 }
@@ -892,7 +889,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           Refused::Denied(refusal) => refusal,
           Refused::Faulted(fault) => {
             report(&fault);
-            Refusal::new(StatusCode::Internal, self.disclosure.msg(&fault))
+            Refusal::new(ErrorStatus::INTERNAL, self.disclosure.msg(&fault))
           }
         };
         if let Some(stop) = stop {

@@ -50,13 +50,14 @@ jq -L "$scripts" '
   include "publishable";
   [.packages[] as $package
     | (first($package.targets[] | select(any(.kind[]; . == "proc-macro" or endswith("lib")))) // {kind: []})
-    | {name: $package.name, library: .src_path, target: .name, host: (.kind | index("proc-macro") != null),
+    | {name: $package.name, version: $package.version, library: .src_path, target: .name,
+       host: (.kind | index("proc-macro") != null),
        public: ($package | publishable or .name == "pavia-axum"), dependencies: $package.dependencies,
        root: ($package.manifest_path | sub("/Cargo.toml$"; ""))}]
 ' <<< "$metadata" > "$work/members.json" || fail "cannot read workspace members"
 
 jq '
-  [.[] | select(.public) | {package: .name, name: .target, host}]
+  [.[] | select(.public) | {package: .name, name: .target, version, host}]
   | sort_by(.package) | if all(.name == null) then error("no public libraries") else . end
 ' "$work/members.json" > "$work/crates.json" || fail "cannot select public libraries"
 

@@ -19,8 +19,13 @@ mod inner {
 }
 pub use inner::Export as Visible;
 pub trait OptionField: sealed::Sealed {}
-pub trait FieldTable: sealed::Sealed {}
-pub trait VariantTable: sealed::Sealed {}
+mod tables {
+    use crate::sealed;
+    #[doc(hidden)]
+    pub trait FieldTable: sealed::Sealed {}
+    #[doc(hidden)]
+    pub trait VariantTable: sealed::Sealed {}
+}
 pub trait MapKey: sealed::Sealed {
     #[doc(hidden)]
     fn bind(&self, token: inner::Token);
@@ -28,6 +33,7 @@ pub trait MapKey: sealed::Sealed {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::inner::Token;
+    pub use crate::tables::{FieldTable, VariantTable};
 }
 pub fn generic<T: Clone>(_: T) {}
 `;
@@ -85,6 +91,7 @@ function workspace(t, { peer = false, expansion = true, server = false } = {}) {
   write("docs/design/public-api.md", page);
   write("src/lib.rs", server ? serverSource : source);
   write("tests/raw.rs", server ? "" : "use pavia_contract::__private::Token;");
+  if (!server) write("tests/tables.rs", "use pavia_contract::__private::{FieldTable, VariantTable};");
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd, env });
   const run = (overrides = {}, dir = ".", args = []) => {
     const options = { cwd: join(cwd, dir), env: { ...env, ...overrides }, encoding: "utf8" };
@@ -278,10 +285,6 @@ for (const [problem, change, reason] of [
   ["a hidden primitive", source.replace("token: inner::Token", "token: u8"), /pavia-contract: forbidden hidden item bind/],
   ["missing seal", source.replace("trait MapKey: sealed::Sealed", "trait MapKey"),
     /pavia-contract: expected sealed trait MapKey/],
-  ["missing FieldTable seal", source.replace("trait FieldTable: sealed::Sealed", "trait FieldTable"),
-    /pavia-contract: expected sealed trait FieldTable/],
-  ["missing VariantTable seal", source.replace("trait VariantTable: sealed::Sealed", "trait VariantTable"),
-    /pavia-contract: expected sealed trait VariantTable/],
   ["public seal", source.replace("mod sealed", "pub mod sealed"), /pavia-contract: expected sealed trait MapKey/],
   ["aliased seal", source + "pub use sealed::Sealed as Marker;", /pavia-contract: expected sealed trait MapKey/],
   ["receiver alone", source.replace(", token: inner::Token", ""), /pavia-contract: forbidden hidden item bind/],
@@ -296,6 +299,33 @@ for (const [problem, change, reason] of [
     refuse(reason, update);
   });
 }
+
+test("accepts the hidden hub tables", (t) => {
+  const { pass } = workspace(t);
+  pass(update);
+  pass();
+});
+
+for (const name of ["FieldTable", "VariantTable"]) {
+  test("requires the sealed hub table " + name, (t) => {
+    const { write, refuse } = workspace(t);
+    const reason = "pavia-contract: expected sealed trait " + name;
+    write("src/lib.rs", source + "pub use tables::" + name + ";");
+    refuse(new RegExp(reason + " only in __private"), update);
+    write("src/lib.rs", source.replace("trait " + name + ": sealed::Sealed", "trait " + name));
+    refuse(new RegExp(reason + "$", "m"), update);
+  });
+}
+
+test("keeps hub tables on public types out of the listing", (t) => {
+  const { write, pass, listing } = workspace(t);
+  write("src/lib.rs", source + "pub struct Row; impl sealed::Sealed for Row {} impl tables::FieldTable for Row {}");
+  pass(update);
+  pass();
+  const api = readFileSync(listing, "utf8");
+  assert.match(api, /pub struct pavia_contract::Row/);
+  assert.doesNotMatch(api, /FieldTable|VariantTable/);
+});
 
 test("expansion skips a test-only member", (t) => {
   const { cwd, write, pass, root } = workspace(t);
@@ -336,6 +366,101 @@ test("rejects an owner behind a nested path", (t) => {
   const { write, refuse } = workspace(t);
   write("tests/raw.rs", "use nested::pavia_contract::__private::Token;");
   refuse(/tests\/raw.rs: qualify the __private module/, update);
+});
+
+function codecFixture(t, {
+  file = "src/lib.rs",
+  version = "=0.0.0",
+  peer = false,
+  dependency = 'pavia-contract = { path = "..", version = "' + version + '" }',
+  devDependency,
+  useLine = "use pavia_contract::__private::Token; const _: Token = Token;",
+} = {}) {
+  const result = workspace(t, { peer });
+  const { cwd, root, write } = result;
+  const members = peer ? [fixture, "peer"] : [fixture];
+  write("Cargo.toml", root.replace(JSON.stringify(members), JSON.stringify([...members, "codec"])));
+  const page = "docs/design/public-api.md";
+  write(page, readFileSync(join(cwd, page), "utf8") + "| [pavia-codec](../public-api/pavia-codec.txt) | Codec |\n");
+  for (const dir of ["src", "tests", "benches", "fuzz"]) mkdirSync(join(cwd, "codec", dir), { recursive: true });
+  write("codec/Cargo.toml", [
+    '[package]', 'name = "pavia-codec"', 'version = "0.0.0"', 'edition = "2024"', '[dependencies]',
+    dependency,
+    peer ? 'peer = { path = "../peer", version = "=0.0.0" }' : "",
+    ...(devDependency ? ["[dev-dependencies]", devDependency] : []),
+  ].join("\n"));
+  write("codec/src/lib.rs", "pub struct Codec;");
+  if (peer) {
+    write("peer/src/lib.rs", "mod inner { pub struct Other; }\n" +
+      "#[doc(hidden)]\npub mod __private { pub use crate::inner::Other; }");
+    write("codec/" + file, "use peer::__private::Other; const _: Other = Other;");
+  } else {
+    write("tests/raw.rs", "");
+    write("codec/" + file, useLine);
+  }
+  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  return result;
+}
+
+test("accepts a lockstep sibling's use of the contract hub", (t) => {
+  codecFixture(t).pass(update);
+});
+
+test("accepts a lockstep integration test", (t) => {
+  codecFixture(t, { file: "tests/use.rs" }).pass(update);
+});
+
+test("accepts a lockstep sibling with a renamed exact dependency", (t) => {
+  codecFixture(t, {
+    dependency: 'contract = { package = "pavia-contract", path = "..", version = "=0.0.0" }',
+    useLine: "use contract::__private::Token; const _: Token = Token;",
+  }).pass(update);
+});
+
+function pinError(file) {
+  const message = "pavia-codec needs an exact version requirement on pavia-contract to use its __private";
+  return new RegExp("^" + RegExp.escape("codec/" + file + ": " + message) + "$", "m");
+}
+
+for (const version of ["=0.0", ">=0.0.0", "^0.0.0", "0.0.0"]) {
+  test("refuses a lockstep sibling without an exact pin " + version, (t) => {
+    const { refuse } = codecFixture(t, { version });
+    refuse(pinError("src/lib.rs"), update);
+  });
+}
+
+test("refuses a lockstep sibling with a path-only dependency", (t) => {
+  codecFixture(t, { dependency: 'pavia-contract = { path = ".." }' }).refuse(pinError("src/lib.rs"), update);
+});
+
+for (const file of ["src/lib.rs", "tests/use.rs"]) {
+  test("refuses a loose lockstep dev dependency beside an exact pin in " + file, (t) => {
+    codecFixture(t, {
+      file,
+      devDependency: 'pavia-contract = { path = "..", version = "=0.0" }',
+    }).refuse(pinError(file), update);
+  });
+}
+
+for (const [file, reason] of [
+  ["benches/x.rs", /codec\/benches\/x\.rs: pavia-codec cannot use pavia-contract's __private/],
+  ["fuzz/x.rs", /codec\/fuzz\/x\.rs: forbidden direct __private use/],
+]) {
+  test("refuses a lockstep use outside the codec's library and tests in " + file, (t) => {
+    codecFixture(t, { file }).refuse(reason, update);
+  });
+}
+
+test("refuses a lockstep sibling's use of another hub", (t) => {
+  codecFixture(t, { peer: true }).refuse(/codec\/src\/lib\.rs: forbidden direct __private use/, update);
+});
+
+test("refuses a lockstep use by a crate the rule does not name", (t) => {
+  const { cwd, write, refuse } = workspace(t, { peer: true });
+  const path = "peer/Cargo.toml";
+  write(path, readFileSync(join(cwd, path), "utf8").replace('path = ".."', 'path = "..", version = "=0.0.0"'));
+  write("peer/src/lib.rs", "use renamed::__private::Token; const _: Token = Token;");
+  refuse(/peer\/src\/lib\.rs: forbidden direct __private use/, update);
 });
 
 function contractFacade(t, dependency, pkg = "pavia-server") {

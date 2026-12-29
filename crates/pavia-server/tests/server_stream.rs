@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::stream::Shape;
 use pavia_server::__private::{Handler, MethodEntry, Yields, register_server_method, register_typed};
@@ -48,8 +47,11 @@ async fn fails(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for item in 1..=2 {
     yields.send(Value::Unsigned(item)).await?;
   }
-  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-  Err(StatusError::new(code, "no such feed").without_detail().into())
+  Err(
+    StatusError::new(ErrorStatus::NOT_FOUND, "no such feed")
+      .without_detail()
+      .into(),
+  )
 }
 
 async fn deep(mut yields: Yields) -> Result<(), HandlerError<Value>> {
