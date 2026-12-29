@@ -38,7 +38,6 @@ use anyhow::Context;
 use pavia_contract::Bytes;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
@@ -131,8 +130,7 @@ impl Floods {
 }
 
 fn invalid_argument(message: &'static str) -> HandlerError {
-  let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("INVALID_ARGUMENT is an error status");
-  StatusError::new(invalid, message).into()
+  StatusError::new(ErrorStatus::INVALID_ARGUMENT, message).into()
 }
 
 fn admit_flood(floods: &Floods, tag: &str, count: u64, size: u64) -> Result<usize, HandlerError> {
@@ -188,8 +186,11 @@ impl Peer for Floods {
 
   async fn admitted(&self, tag: String) -> Result<u64, HandlerError> {
     self.admitted_count(&tag).ok_or_else(|| {
-      let not_found = ErrorStatus::try_from(StatusCode::NotFound).expect("NOT_FOUND is an error status");
-      StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it").into()
+      StatusError::new(
+        ErrorStatus::NOT_FOUND,
+        "no flood started with that tag, or the server has forgotten it",
+      )
+      .into()
     })
   }
 
@@ -248,7 +249,6 @@ mod tests {
   use pavia_proto::data::{self, Codec, Value};
   use pavia_proto::error::ErrorStatus;
   use pavia_proto::frame::Limits;
-  use pavia_proto::registry::StatusCode;
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
@@ -326,8 +326,10 @@ mod tests {
     for other in 0..64 {
       floods.start(&other.to_string());
     }
-    let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-    let expected = StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it");
+    let expected = StatusError::new(
+      ErrorStatus::NOT_FOUND,
+      "no flood started with that tag, or the server has forgotten it",
+    );
     for unknown in ["a", "b"] {
       let Err(HandlerError::Status(error)) = floods.admitted(unknown.into()).await else {
         panic!("expected a deliberate error for {unknown:?}");
@@ -337,8 +339,7 @@ mod tests {
   }
 
   fn invalid_argument(message: &str) -> StatusError {
-    let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
-    StatusError::new(invalid, message)
+    StatusError::new(ErrorStatus::INVALID_ARGUMENT, message)
   }
 
   fn refusal(result: Result<usize, HandlerError>) -> StatusError {

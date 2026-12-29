@@ -493,11 +493,9 @@ pub(crate) fn into_handler_error<D>(
 ///
 /// ```
 /// use pavia_proto::error::ErrorStatus;
-/// use pavia_proto::registry::StatusCode;
 /// use pavia_server::methods::StatusError;
 ///
-/// let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-/// let error = StatusError::new(not_found, "no such user");
+/// let error = StatusError::new(ErrorStatus::NOT_FOUND, "no such user");
 /// assert_eq!(error.msg(), "no such user");
 /// ```
 #[derive(Debug, Clone, PartialEq)]

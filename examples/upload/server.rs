@@ -8,7 +8,6 @@ use anyhow::Context;
 use pavia_contract::Bytes;
 use pavia_examples::{EndpointParts, Session};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_server::auth::Permissive;
 use pavia_server::methods::{HandlerError, StatusError};
 use pavia_server::service::{Accepts, Services, service};
@@ -19,14 +18,10 @@ use tokio::time::timeout;
 const MAX_UPLOAD_BYTES: u64 = 8 * 1024 * 1024;
 const UPLOAD_DEADLINE: Duration = Duration::from_secs(60);
 
-fn refusal(code: StatusCode, message: &str) -> StatusError {
-  StatusError::new(ErrorStatus::try_from(code).expect("an upload refusal cannot be OK"), message)
-}
-
 fn add_item(total: u64, item: Bytes) -> Result<u64, StatusError> {
   let total = total + item.as_slice().len() as u64;
   if total > MAX_UPLOAD_BYTES {
-    return Err(refusal(StatusCode::ResourceExhausted, "upload exceeds 8 MiB"));
+    return Err(StatusError::new(ErrorStatus::RESOURCE_EXHAUSTED, "upload exceeds 8 MiB"));
   }
   Ok(total)
 }
@@ -53,7 +48,7 @@ async fn count(mut next: impl AsyncFnMut() -> Result<Option<Bytes>, HandlerError
     Ok(total)
   })
   .await
-  .map_err(|_| refusal(StatusCode::DeadlineExceeded, "upload took longer than 60 seconds"))?
+  .map_err(|_| StatusError::new(ErrorStatus::DEADLINE_EXCEEDED, "upload took longer than 60 seconds"))?
 }
 
 fn methods() -> anyhow::Result<Services> {

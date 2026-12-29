@@ -2203,8 +2203,7 @@ fn refuses_an_admitted_call_with_nx() {
   let (mut session, _) = welcomed(None);
   let admission = admitted_call(&mut session);
   assert_eq!(session.open_calls(), 1);
-  let status = ErrorStatus::try_from(StatusCode::Unimplemented).unwrap();
-  session.refuse(admission, status, "unknown method".into(), Instant::now());
+  session.refuse(admission, ErrorStatus::UNIMPLEMENTED, "unknown method".into(), Instant::now());
   let expected = Frame::Error(CallError {
     code: u64::from(StatusCode::Unimplemented),
     msg: "unknown method".into(),
@@ -2221,8 +2220,7 @@ fn keeps_nx_when_a_refusal_exceeds_the_header_or_frame_limit() {
   for length in [HeaderLimits::default().max_size, usize::try_from(MAX_FRAME_FLOOR).unwrap()] {
     let mut session = welcomed_by_a_client_with(MAX_FRAME_FLOOR);
     let admission = admitted_call(&mut session);
-    let status = ErrorStatus::try_from(StatusCode::Internal).unwrap();
-    session.refuse(admission, status, "m".repeat(length), Instant::now());
+    session.refuse(admission, ErrorStatus::INTERNAL, "m".repeat(length), Instant::now());
     let sent = sent_frames(&mut session);
     let [(2, Frame::Error(error))] = sent.as_slice() else {
       panic!("{sent:?}");
@@ -2239,8 +2237,7 @@ fn ignores_a_refusal_after_the_answer() {
   let admission = admitted_call(&mut session);
   session.feed(answer(2, &[0xf6]));
   assert_eq!(sent_frames(&mut session), [(2, result(&[0xf6]))]);
-  let status = ErrorStatus::try_from(StatusCode::Unimplemented).unwrap();
-  session.refuse(admission, status, "too late".into(), Instant::now());
+  session.refuse(admission, ErrorStatus::UNIMPLEMENTED, "too late".into(), Instant::now());
   assert!(drain(&mut session).is_empty());
 }
 
@@ -2383,8 +2380,12 @@ fn error_command(stream: u64, code: StatusCode) -> Input {
 }
 
 fn refuse_shape(session: &mut Session, admission: super::Admission) {
-  let status = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
-  session.refuse(admission, status, "shape does not match the method".into(), Instant::now());
+  session.refuse(
+    admission,
+    ErrorStatus::INVALID_ARGUMENT,
+    "shape does not match the method".into(),
+    Instant::now(),
+  );
 }
 
 #[test]
