@@ -18,10 +18,10 @@ pub(super) fn value_impl(krate: &Path, ident: &Ident, generics: &Generics, shape
   let support = crate::krate::private_path(krate.clone());
   let (read, write) = match shape {
     Shape::Struct(payload) => {
-      let Form { read, pattern, write } = form(krate, &support, Source::Value, quote!(Self), payload);
+      let Form { read, pattern, write } = form(&support, Source::Value, quote!(Self), payload);
       (read, quote! { let #pattern = self; #write })
     }
-    Shape::Enum(variants, marked) => enumeration(krate, &support, variants, marked.as_ref()),
+    Shape::Enum(variants, marked) => enumeration(&support, variants, marked.as_ref()),
   };
   quote! {
     #[automatically_derived]
@@ -47,33 +47,33 @@ struct Form {
   write: TokenStream,
 }
 
-fn record_shape(krate: &Path, fields: &[ValueField]) -> TokenStream {
+fn record_shape(support: &Path, fields: &[ValueField]) -> TokenStream {
   let count = fields.len();
   let entries = fields.iter().map(|field| {
     let name = &field.name;
     if field.optional {
-      quote!(#krate::FieldShape::optional(#name))
+      quote!(#support::FieldShape::optional(#name))
     } else {
-      quote!(#krate::FieldShape::required(#name))
+      quote!(#support::FieldShape::required(#name))
     }
   });
   quote! {
-    const __PAVIA_SHAPE: #krate::Record<#count> = #krate::Record::new([#(#entries),*]);
+    const __PAVIA_SHAPE: #support::Record<#count> = #support::Record::new([#(#entries),*]);
   }
 }
 
-fn choice_shape(krate: &Path, variants: &[ValueVariant], marked: Option<&CatchAll>) -> TokenStream {
+fn choice_shape(support: &Path, variants: &[ValueVariant], marked: Option<&CatchAll>) -> TokenStream {
   let count = variants.len();
   let entries = variants.iter().map(|variant| {
     let name = &variant.name;
     match variant.payload {
-      Payload::Unit => quote!(#krate::VariantShape::unit(#name)),
-      _ => quote!(#krate::VariantShape::data(#name)),
+      Payload::Unit => quote!(#support::VariantShape::unit(#name)),
+      _ => quote!(#support::VariantShape::data(#name)),
     }
   });
   let open = marked.map(|_| quote!(.open()));
   quote! {
-    const __PAVIA_SHAPE: #krate::Choice<#count> = #krate::Choice::new([#(#entries),*])#open;
+    const __PAVIA_SHAPE: #support::Choice<#count> = #support::Choice::new([#(#entries),*])#open;
   }
 }
 
@@ -82,16 +82,16 @@ enum Source {
   Payload,
 }
 
-fn form(krate: &Path, support: &Path, source: Source, constructor: TokenStream, payload: &Payload) -> Form {
+fn form(support: &Path, source: Source, constructor: TokenStream, payload: &Payload) -> Form {
   match payload {
-    Payload::Unit => named(krate, support, source, constructor, &[]),
-    Payload::Named(fields) => named(krate, support, source, constructor, fields),
+    Payload::Unit => named(support, source, constructor, &[]),
+    Payload::Named(fields) => named(support, source, constructor, fields),
     Payload::Unnamed(types) => tuple(support, source, constructor, types),
   }
 }
 
-fn named(krate: &Path, support: &Path, source: Source, constructor: TokenStream, fields: &[ValueField]) -> Form {
-  let shape = record_shape(krate, fields);
+fn named(support: &Path, source: Source, constructor: TokenStream, fields: &[ValueField]) -> Form {
+  let shape = record_shape(support, fields);
   let slots: Vec<_> = (0..fields.len()).map(|i| format_ident!("__pavia_field{i}")).collect();
   let members: Vec<_> = fields.iter().map(|f| &f.ident).collect();
   let reads = fields.iter().enumerate().map(|(index, field)| {
@@ -165,13 +165,8 @@ fn tuple(support: &Path, source: Source, constructor: TokenStream, types: &[Type
   }
 }
 
-fn enumeration(
-  krate: &Path,
-  support: &Path,
-  variants: &[ValueVariant],
-  marked: Option<&CatchAll>,
-) -> (TokenStream, TokenStream) {
-  let shape = choice_shape(krate, variants, marked);
+fn enumeration(support: &Path, variants: &[ValueVariant], marked: Option<&CatchAll>) -> (TokenStream, TokenStream) {
+  let shape = choice_shape(support, variants, marked);
   let mut reads = Vec::new();
   let mut writes = Vec::new();
   for (index, ValueVariant { ident, payload, .. }) in variants.iter().enumerate() {
@@ -179,7 +174,7 @@ fn enumeration(
       reads.push(quote!(#support::Chosen::Unit(#index) => ::std::result::Result::Ok(Self::#ident)));
       writes.push(quote!(Self::#ident => #support::write_unit(__pavia_cx, &__PAVIA_SHAPE, #index)));
     } else {
-      let Form { read, pattern, write } = form(krate, support, Source::Payload, quote!(Self::#ident), payload);
+      let Form { read, pattern, write } = form(support, Source::Payload, quote!(Self::#ident), payload);
       reads.push(quote!(#support::Chosen::Data(#index, __pavia_payload) => #read));
       writes.push(quote!(#pattern => #support::write_payload(__pavia_cx, &__PAVIA_SHAPE, #index, |__pavia_cx| #write)));
     }

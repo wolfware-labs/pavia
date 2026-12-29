@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use pavia_contract::__private::Chosen;
-use pavia_contract::{
-  Choice, Contract, Extras, FieldShape, Keys, Node, OwnedForm, Record, ValueContext, ValueError, ValueModel, VariantShape,
+use pavia_contract::__private::{
+  Choice, Chosen, Extras, FieldShape, FieldValue, Form, Keys, OwnedForm, Reading, Record, Variant, VariantShape,
 };
+use pavia_contract::{Contract, Node, ValueContext, ValueError, ValueModel};
 
 #[derive(Debug)]
 struct Value(Node<Self>);
@@ -155,8 +155,6 @@ fn sorted_owned_maps_find_separated_repeats() {
 
 #[test]
 fn borrowed_sorted_records_check_adjacent_names() {
-  use pavia_contract::{FieldValue, Form};
-
   let entries = [
     entry("x", 1),
     entry("x", 2),
@@ -179,8 +177,6 @@ fn borrowed_sorted_records_check_adjacent_names() {
 
 #[test]
 fn borrowed_maps_keep_input_order_and_report_the_first_repeat() {
-  use pavia_contract::Form;
-
   for entries in [[entry("x", 1), entry("y", 2)], [entry("y", 2), entry("x", 1)]] {
     let pairs = Form::<Value>::Map(&entries).map(Keys::Any).unwrap();
     assert_eq!(pairs.len(), entries.len());
@@ -199,8 +195,6 @@ fn borrowed_maps_keep_input_order_and_report_the_first_repeat() {
 
 #[test]
 fn borrowed_variants_return_the_declared_index_and_payload() {
-  use pavia_contract::Form;
-
   assert!(matches!(Form::<Value>::Text("Idle").declared(&CHOICE), Ok((0, None))));
   let entries = [entry("Busy", 7)];
   let busy = Form::<Value>::Map(&entries).declared(&CHOICE);
@@ -222,8 +216,6 @@ fn owned_sorted_maps_return_pairs_in_key_order() {
 
 #[test]
 fn shape_rules_return_the_checked_parts() {
-  use pavia_contract::{FieldValue, Form, Reading, Variant};
-
   let owned = |node| OwnedForm::<Value>::of_split(Value::split(Value(node)));
   let array = || owned(Node::Array(vec![Value(Node::Integer(7))]));
   assert!(matches!(array().list().unwrap().as_slice(), [Value(Node::Integer(7))]));
@@ -264,8 +256,9 @@ fn shape_rules_return_the_checked_parts() {
 
 #[test]
 fn reads_variants_against_schema_and_rust_tables() {
-  use pavia_contract::Reading::{Normalized, WireDecode};
-  use pavia_contract::{Variant, VariantTable, schema};
+  use Reading::{Normalized, WireDecode};
+  use pavia_contract::__private::VariantTable;
+  use pavia_contract::schema;
 
   #[derive(Debug)]
   enum Expected {
@@ -323,8 +316,49 @@ fn reads_variants_against_schema_and_rust_tables() {
 }
 
 #[test]
+fn reads_records_against_schema_and_rust_tables() {
+  use pavia_contract::__private::FieldTable;
+  use pavia_contract::schema::{Field, Primitive, Struct, Type};
+
+  fn check<T: FieldTable>(table: &T) {
+    let read = |entries, extras| -> Result<_, ValueError> {
+      let mut slots = [None, None];
+      OwnedForm::<Value>::Map(entries).record(table, Keys::Unique, extras, &mut slots)?;
+      Ok(slots)
+    };
+    for (entries, extras, present) in [
+      (vec![entry("x", 1)], Extras::Refuse, false),
+      (vec![entry("y", 2), entry("x", 1)], Extras::Refuse, true),
+      (vec![entry("x", 1), entry("z", 3)], Extras::Ignore, false),
+    ] {
+      let [x, y] = read(entries, extras).unwrap();
+      assert!(matches!(x, Some(FieldValue::Required((name, Value(Node::Integer(1))))) if name == "x"));
+      if present {
+        assert!(matches!(y, Some(FieldValue::Optional(Some((name, Value(Node::Integer(2)))))) if name == "y"));
+      } else {
+        assert!(matches!(y, Some(FieldValue::Optional(None))));
+      }
+    }
+    assert_eq!(
+      read(vec![entry("y", 2)], Extras::Refuse).unwrap_err(),
+      ValueError::MissingField("x".into())
+    );
+    assert_eq!(
+      read(vec![entry("x", 1), entry("z", 3)], Extras::Refuse).unwrap_err(),
+      ValueError::UnknownField("z".into())
+    );
+  }
+
+  check(&Struct::new(vec![
+    Field::new("x", Type::from(Primitive::U8)),
+    Field::new("y", Type::from(Primitive::U8)).optional(),
+  ]));
+  check(&Record::new([FieldShape::required("x"), FieldShape::optional("y")]));
+}
+
+#[test]
 fn shape_tables_compare_by_content() {
-  use pavia_contract::{Reading, Step};
+  use pavia_contract::__private::Step;
 
   let record = Record::new([FieldShape::required("x")]);
   assert_eq!(record, ONE_FIELD);

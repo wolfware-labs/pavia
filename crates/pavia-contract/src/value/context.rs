@@ -96,9 +96,10 @@ impl<M: ValueModel> ValueContext<M> {
   ///
   /// # Errors
   ///
-  /// Returns [`ValueError::DuplicateKey`] for a repeat, [`ValueError::TooDeep`] at the container limit,
-  /// or [`ValueError::OverBudget`] if storage exceeds the budget. Propagates errors from [`OwnedForm::map`],
-  /// the model, child conversions, `storage` and `allocate`.
+  /// Returns [`ValueError::Expected`] if the value is not a map or a key is not text,
+  /// [`ValueError::DuplicateKey`] for a repeat, [`ValueError::TooDeep`] at the container limit,
+  /// or [`ValueError::OverBudget`] if storage exceeds the budget. Propagates errors from the
+  /// model, child conversions, `storage` and `allocate`.
   pub fn read_map<T: ContractValue, D>(
     &mut self,
     value: M::Value,
