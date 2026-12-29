@@ -984,7 +984,7 @@ fn session_loopback_failed_answers(c: &mut Criterion) {
       client.reply(2).await
     });
     assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)));
-    assert_eq!(value_at(&reply.header, 7).and_then(ciborium::Value::as_text), Some(message));
+    assert_eq!(reply.message(), Some(message));
     assert_eq!(reply.data, data);
     assert_eq!(value_at(&reply.header, 45), None);
   };
