@@ -129,7 +129,6 @@ pub(crate) mod adapter {
   use pavia_contract::ContractValue;
   use pavia_proto::data::Value;
   use pavia_proto::error::ErrorStatus;
-  use pavia_proto::registry::StatusCode;
 
   use super::{Accepts, NoDetail, ServiceError, Yields, exceeds_limit};
   use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
@@ -275,8 +274,7 @@ pub(crate) mod adapter {
   pub fn read_arguments<T: ContractValue>(ctx: &HandlerContext, args: Vec<Value>) -> Result<T, HandlerError<Value>> {
     pavia_codec::from_value(Value::Array(args), ctx.limits()).map_err(|error| {
       if exceeds_limit(&error) {
-        let code = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("only OK is not an error");
-        StatusError::new(code, "arguments exceed conversion limits")
+        StatusError::new(ErrorStatus::INVALID_ARGUMENT, "arguments exceed conversion limits")
           .without_detail()
           .into()
       } else {

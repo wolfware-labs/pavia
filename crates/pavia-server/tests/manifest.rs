@@ -19,7 +19,6 @@ use pavia_server::__private::{Handler, MethodEntry, register_client_method, regi
 use pavia_server::manifest;
 use pavia_server::methods::{HandlerError, StatusError};
 use pavia_server::proto::error::ErrorStatus;
-use pavia_server::proto::registry::StatusCode;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
 use serde_json::json;
 
@@ -45,7 +44,7 @@ enum SendError {
 
 impl ServiceError for SendError {
   fn into_status(self) -> StatusError<Self> {
-    StatusError::new(ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(), "send failed").with_detail(self)
+    StatusError::new(ErrorStatus::INVALID_ARGUMENT, "send failed").with_detail(self)
   }
 }
 

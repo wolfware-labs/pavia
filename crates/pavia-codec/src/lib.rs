@@ -37,8 +37,9 @@ use std::collections::BTreeSet;
 
 use data_encoding::BASE64URL_NOPAD;
 use model::{DataModel, form_of};
+use pavia_contract::__private::{Extras, FieldValue, Form, Keys, OwnedForm, Reading, Step, Variant};
 use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types};
-use pavia_contract::{Extras, FieldValue, Form, Keys, OwnedForm, Reading, Step, ValueError, ValueModel, Variant};
+use pavia_contract::{ValueError, ValueModel};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
 

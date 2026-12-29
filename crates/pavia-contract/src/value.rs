@@ -133,8 +133,9 @@ pub trait ValueModel {
 
   /// Takes apart the outer layer. Child values stay in their original representation.
   /// Text, arrays and maps must always split into the matching node with the same contents.
-  /// Valid scalars split successfully and have form [`Form::Other`]. A refused value also
-  /// has form [`Form::Other`], so only scalar conversions propagate the split error.
+  /// A valid scalar splits into its corresponding scalar node. Container conversions
+  /// treat a value the model refuses as a non-container. Only scalar conversions
+  /// propagate the split error.
   fn split(value: Self::Value) -> Result<Node<Self::Value>, ValueError>;
 
   /// Builds the outer layer around already converted children.

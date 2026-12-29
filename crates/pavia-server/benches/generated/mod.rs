@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use super::{
   BIDI_ITEMS, END, ERROR, ITEM, ITEMS, PanicOnDrop, RESULT, bidi_echo_round, call, client_notification, client_stream_round,
-  shaped_call, stream_client, with_silent_panics,
+  shaped_call, stream_client, value_at, with_silent_panics,
 };
 
 #[derive(Contract)]
@@ -35,13 +35,14 @@ impl ServiceError for Lookup {
       Self::Missing => "missing",
       Self::Unknown(name) => name.as_str(),
     };
-    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), message).with_detail(self)
+    StatusError::new(ErrorStatus::NOT_FOUND, message).with_detail(self)
   }
 }
 
 #[service(rename = "bench")]
 trait Bench {
   async fn number(&self, number: u64) -> u64;
+  async fn checked(&self, value: CheckedItem) -> u32;
   async fn fail(&self, case: u32) -> Result<(), HandlerError<Lookup>>;
   async fn invalid(&self) -> Lookup;
   async fn hello(&self, name: String) -> String;
@@ -77,12 +78,14 @@ impl Bench for Worker {
     number
   }
 
+  async fn checked(&self, value: CheckedItem) -> u32 {
+    value.0
+  }
+
   async fn fail(&self, case: u32) -> Result<(), HandlerError<Lookup>> {
     Err(match case {
       0 => Lookup::Missing.into_status().into(),
-      1 => StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing")
-        .without_detail()
-        .into(),
+      1 => StatusError::new(ErrorStatus::NOT_FOUND, "missing").without_detail().into(),
       2 => HandlerError::unexpected("failed lookup"),
       _ => Lookup::Unknown("Missing".into()).into_status().into(),
     })
@@ -222,6 +225,7 @@ pub(super) fn macro_calls(c: &mut Criterion) {
       "",
       Some("arguments do not match the method signature"),
     ),
+    ("arguments_over_limit", "bench/checked", "[1]", Some(3), "", None),
     ("detail", "bench/fail", "[0]", Some(5), r#""Missing""#, None),
     ("without_detail", "bench/fail", "[1]", Some(5), "", None),
     ("unexpected", "bench/fail", "[2]", Some(13), "", None),
@@ -238,6 +242,13 @@ pub(super) fn macro_calls(c: &mut Criterion) {
     assert_eq!(reply.status(), code, "{name}");
     if message.is_some() {
       assert_eq!(reply.message(), message, "{name}");
+    }
+    if name == "arguments_over_limit" {
+      assert_eq!(
+        value_at(&reply.header, 7).and_then(ciborium::Value::as_text),
+        Some("arguments exceed conversion limits"),
+        "{name}"
+      );
     }
     assert_eq!(reply.data, data.as_bytes(), "{name}");
     c.bench_function(&format!("session/generated/{name}"), |b| {

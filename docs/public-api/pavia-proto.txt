@@ -1217,6 +1217,7 @@ impl pavia_proto::caps::Caps
 impl pavia_proto::contract::Fingerprint
 impl pavia_proto::data::Codec
 impl pavia_proto::data::DataLimits
+impl pavia_proto::error::ErrorStatus
 impl pavia_proto::error::ProtocolError
 impl pavia_proto::frame::Frame
 impl pavia_proto::frame::FrameType
@@ -2347,6 +2348,22 @@ pub const fn pavia_proto::stream::check(pavia_proto::frame::FrameType, pavia_pro
 pub const pavia_proto::caps::Capability::ALL: [Self; 10]
 pub const pavia_proto::caps::IMPLEMENTED: &[pavia_proto::caps::Capability]
 pub const pavia_proto::data::DEPTH_CEILING: usize
+pub const pavia_proto::error::ErrorStatus::ABORTED: Self
+pub const pavia_proto::error::ErrorStatus::ALREADY_EXISTS: Self
+pub const pavia_proto::error::ErrorStatus::CANCELLED: Self
+pub const pavia_proto::error::ErrorStatus::DATA_LOSS: Self
+pub const pavia_proto::error::ErrorStatus::DEADLINE_EXCEEDED: Self
+pub const pavia_proto::error::ErrorStatus::FAILED_PRECONDITION: Self
+pub const pavia_proto::error::ErrorStatus::INTERNAL: Self
+pub const pavia_proto::error::ErrorStatus::INVALID_ARGUMENT: Self
+pub const pavia_proto::error::ErrorStatus::NOT_FOUND: Self
+pub const pavia_proto::error::ErrorStatus::OUT_OF_RANGE: Self
+pub const pavia_proto::error::ErrorStatus::PERMISSION_DENIED: Self
+pub const pavia_proto::error::ErrorStatus::RESOURCE_EXHAUSTED: Self
+pub const pavia_proto::error::ErrorStatus::UNAUTHENTICATED: Self
+pub const pavia_proto::error::ErrorStatus::UNAVAILABLE: Self
+pub const pavia_proto::error::ErrorStatus::UNIMPLEMENTED: Self
+pub const pavia_proto::error::ErrorStatus::UNKNOWN: Self
 pub const pavia_proto::frame::FrameType::ALL: [pavia_proto::frame::FrameType; 29]
 pub const pavia_proto::frame::Heartbeat::MAX_LEN: usize
 pub const pavia_proto::frame::Limits::FLOOR: u64

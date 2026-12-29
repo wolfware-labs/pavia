@@ -1,4 +1,5 @@
-use pavia_contract::{Bytes, ContractValue, Form, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
+use pavia_contract::__private::Form;
+use pavia_contract::{Bytes, ContractValue, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
 use pavia_proto::data::{DEPTH_CEILING, DataLimits, Value};
 
 use crate::{TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};

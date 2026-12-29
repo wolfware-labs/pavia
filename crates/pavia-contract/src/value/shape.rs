@@ -45,6 +45,7 @@ impl<const N: usize> Record<N> {
 }
 
 /// The field rules of a schema or a Rust record.
+#[doc(hidden)]
 pub trait FieldTable: sealed::Sealed {
   /// Each field name and whether its key may be omitted, in declaration order.
   fn field_shapes(&self) -> impl ExactSizeIterator<Item = (&str, bool)>;
@@ -108,6 +109,7 @@ impl<const N: usize> Choice<N> {
 }
 
 /// The variant rules of a schema or a Rust enum.
+#[doc(hidden)]
 pub trait VariantTable: sealed::Sealed {
   /// Each name and whether it requires a payload, in declaration order.
   fn variant_shapes(&self) -> impl Iterator<Item = (&str, bool)>;

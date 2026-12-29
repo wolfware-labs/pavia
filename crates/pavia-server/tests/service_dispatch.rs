@@ -15,7 +15,6 @@ use pavia_server::contract::Contract;
 use pavia_server::methods::{AcceptError, HandlerContext, HandlerError, ItemError, MethodName, StatusError};
 use pavia_server::proto::data::{Codec, EncodeError};
 use pavia_server::proto::error::ErrorStatus;
-use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, service};
 use pavia_server::sessions::Registry;
@@ -36,13 +35,13 @@ enum State {
 
 impl ServiceError for State {
   fn into_status(self) -> StatusError<Self> {
-    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "unknown").with_detail(self)
+    StatusError::new(ErrorStatus::NOT_FOUND, "unknown").with_detail(self)
   }
 }
 
 impl ServiceError for CheckedItem {
   fn into_status(self) -> StatusError<Self> {
-    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing").with_detail(self)
+    StatusError::new(ErrorStatus::NOT_FOUND, "missing").with_detail(self)
   }
 }
 
@@ -113,7 +112,7 @@ impl Probe for Counter {
     assert!(matches!(source.next().await, Err(AcceptError::Closed)));
     match exit.as_str() {
       "ignore" => Ok(()),
-      "status" => Err(StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing").into()),
+      "status" => Err(StatusError::new(ErrorStatus::NOT_FOUND, "missing").into()),
       "propagate" => Err(error.into()),
       "panic" => panic!("input panic"),
       "pending" => std::future::pending().await,

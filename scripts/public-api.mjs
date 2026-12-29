@@ -3,9 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const [, , mode, work, target, output, nightly] = process.argv;
-const sealed = new Map([["pavia-contract", ["MapKey", "OptionField", "FieldTable", "VariantTable"]]]);
-const sealedHub = new Map([["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]]]);
+const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
+const sealedHub = new Map([
+  ["pavia-contract", ["FieldTable", "VariantTable"]],
+  ["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]],
+]);
 const macroImplemented = new Map([["pavia-server", [["service", "Service"]]]]);
+const lockstep = new Map([["pavia-codec", ["pavia-contract"]]]);
 const read = (file) => readFileSync(file, "utf8");
 
 function requireRule(ok, message) {
@@ -18,11 +22,14 @@ function dependencyName(owner, name) {
   return owners.size === 1 ? matches[0].name : undefined;
 }
 
-function resolveCrate(owner, name, file) {
+function lockstepPin(owner, name, version) {
+  const entries = owner.dependencies.filter((dep) => dep.name === name);
+  return version && entries.length && entries.every(({ req }) => req === "=" + version);
+}
+
+function resolveCrate(owner, name) {
   if (name === "crate" || name === owner.name.replaceAll("-", "_")) return owner.name;
-  const dependency = dependencyName(owner, name);
-  requireRule(dependency, file + ": unknown or ambiguous __private owner " + name);
-  return dependency;
+  return dependencyName(owner, name);
 }
 
 function imports(text, file) {
@@ -110,8 +117,13 @@ function rustCode(text, file) {
   return { code: parts.join(""), docs };
 }
 
+function lockstepFile(path) {
+  return path.startsWith("src/") || path.startsWith("tests/");
+}
+
 function uses(text, file, owner, hubs, expansion = false) {
-  const direct = !expansion && /^(tests\/|benches\/|src\/(?:.*\/)?tests(?:\/|\.rs$))/.test(relative(owner.root, file));
+  const path = relative(owner.root, file);
+  const direct = !expansion && /^(tests\/|benches\/|src\/(?:.*\/)?tests(?:\/|\.rs$))/.test(path);
   for (const token of text.matchAll(/\b__private\b/g)) {
     const before = text.slice(0, token.index);
     const after = text.slice(token.index + token[0].length);
@@ -121,15 +133,23 @@ function uses(text, file, owner, hubs, expansion = false) {
       hub.defined = true;
       continue;
     }
-    requireRule(direct || expansion, file + ": forbidden direct __private use");
     const prefix = /(?:\b(use)\s+)?(?:(?<![\w:])::\s*)?\b([a-zA-Z_]\w*)\s*::\s*(?:(contract)\s*::\s*)?$/.exec(before);
     const qualified = prefix && !/::\s*$/.test(before.slice(0, prefix.index));
+    const name = qualified && (prefix[3] ? "pavia-contract" : resolveCrate(owner, prefix[2]));
+    const sibling = !expansion && qualified && !prefix[3] && lockstepFile(path)
+      && lockstep.get(owner.name)?.includes(name);
+    requireRule(direct || expansion || sibling, file + ": forbidden direct __private use");
     requireRule(qualified && (!prefix[3] || (expansion && dependencyName(owner, prefix[2]) === "pavia-server")),
       file + ": qualify the __private module");
-    const name = prefix[3] ? "pavia-contract" : resolveCrate(owner, prefix[2], file);
-    requireRule(expansion || name === owner.name, file + ": " + owner.name + " cannot use " + name + "'s __private");
+    requireRule(name, file + ": unknown or ambiguous __private owner " + prefix[2]);
+    requireRule(expansion || name === owner.name || sibling,
+      file + ": " + owner.name + " cannot use " + name + "'s __private");
     const hub = hubs.get(name);
     requireRule(hub, file + ": unknown __private library " + name);
+    if (sibling) {
+      requireRule(lockstepPin(owner, name, hub.version),
+        file + ": " + owner.name + " needs an exact version requirement on " + name + " to use its __private");
+    }
     const suffix = prefix[1]
       ? /^\s*::\s*(?:\{([^{}]*)\}|([^;{}]+))\s*;/.exec(after)
       : /^\s*::\s*([a-zA-Z_]\w*)\b/.exec(after);
@@ -160,7 +180,8 @@ function checkSources(packages, crates) {
     const entry = library ? "[" + name + "](../public-api/" + name + ".txt)" : name;
     requireRule(page.includes("| " + entry + " |"), "missing index entry for " + name);
   }
-  const hubs = new Map(crates.map(({ package: name }) => [name, { used: new Set(), defined: false, expanded: false }]));
+  const hubs = new Map(crates.map(({ package: name, version }) =>
+    [name, { version, used: new Set(), defined: false, expanded: false }]));
   const members = JSON.parse(read(join(work, "members.json"))).sort((a, b) => b.root.length - a.root.length);
   const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8" });
   for (const file of files.split("\0")) {

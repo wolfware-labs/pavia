@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_server_method, register_typed};
@@ -81,8 +80,7 @@ fn fail_after_two() -> MethodEntry<Handler> {
         };
         yields.send(item).await?;
       }
-      let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
-      Err(StatusError::new(code, "enough").without_detail().into())
+      Err(StatusError::new(ErrorStatus::OUT_OF_RANGE, "enough").without_detail().into())
     },
   ))
 }
@@ -135,8 +133,7 @@ fn fail_at_the_callers_end() -> MethodEntry<Handler> {
     0,
     |_, mut yields: Yields, mut accepts: Accepts, _| async move {
       echo_all(&mut yields, &mut accepts).await?;
-      let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
-      Err(StatusError::new(code, "enough").without_detail().into())
+      Err(StatusError::new(ErrorStatus::OUT_OF_RANGE, "enough").without_detail().into())
     },
   ))
 }

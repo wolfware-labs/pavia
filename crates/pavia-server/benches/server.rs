@@ -769,8 +769,11 @@ fn call_refusal_bench(c: &mut Criterion, name: &str, method: &str, authorizer: i
 
 fn missing_with_detail() -> Handler {
   Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).expect("an error status");
-    Err(StatusError::new(code, "missing").with_detail(Value::Unsigned(42)).into())
+    Err(
+      StatusError::new(ErrorStatus::NOT_FOUND, "missing")
+        .with_detail(Value::Unsigned(42))
+        .into(),
+    )
   })
 }
 
@@ -1401,8 +1404,11 @@ fn client_stream_with(hello: Vec<u8>, register: Register) -> (Runtime, Client, m
     let mut count = 0;
     while accepts.next().await?.is_some() {
       if count == *max {
-        let code = ErrorStatus::try_from(StatusCode::OutOfRange).expect("a status an error carries");
-        return Err(StatusError::new(code, "more items than allowed").without_detail().into());
+        return Err(
+          StatusError::new(ErrorStatus::OUT_OF_RANGE, "more items than allowed")
+            .without_detail()
+            .into(),
+        );
       }
       count += 1;
     }

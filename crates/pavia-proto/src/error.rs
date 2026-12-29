@@ -131,9 +131,12 @@ pub enum DataSection {
 
 /// A call status code other than [`StatusCode::Ok`]: the status of an error outcome (§8.4, §15.2).
 ///
+/// Use a constant for a known status. For a code read at runtime, use [`ErrorStatus::try_from`].
+///
 /// ```
 /// use pavia_proto::{error::ErrorStatus, registry::StatusCode};
 ///
+/// assert_eq!(StatusCode::from(ErrorStatus::NOT_FOUND), StatusCode::NotFound);
 /// assert!(ErrorStatus::try_from(StatusCode::Internal).is_ok());
 /// assert!(ErrorStatus::try_from(StatusCode::Ok).is_err());
 /// ```
@@ -147,6 +150,41 @@ pub enum DataSection {
 /// ```
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct ErrorStatus(StatusCode);
+
+impl ErrorStatus {
+  /// [`StatusCode::Cancelled`] as an error status.
+  pub const CANCELLED: Self = Self(StatusCode::Cancelled);
+  /// [`StatusCode::Unknown`] as an error status.
+  pub const UNKNOWN: Self = Self(StatusCode::Unknown);
+  /// [`StatusCode::InvalidArgument`] as an error status.
+  pub const INVALID_ARGUMENT: Self = Self(StatusCode::InvalidArgument);
+  /// [`StatusCode::DeadlineExceeded`] as an error status.
+  pub const DEADLINE_EXCEEDED: Self = Self(StatusCode::DeadlineExceeded);
+  /// [`StatusCode::NotFound`] as an error status.
+  pub const NOT_FOUND: Self = Self(StatusCode::NotFound);
+  /// [`StatusCode::AlreadyExists`] as an error status.
+  pub const ALREADY_EXISTS: Self = Self(StatusCode::AlreadyExists);
+  /// [`StatusCode::PermissionDenied`] as an error status.
+  pub const PERMISSION_DENIED: Self = Self(StatusCode::PermissionDenied);
+  /// [`StatusCode::ResourceExhausted`] as an error status.
+  pub const RESOURCE_EXHAUSTED: Self = Self(StatusCode::ResourceExhausted);
+  /// [`StatusCode::FailedPrecondition`] as an error status.
+  pub const FAILED_PRECONDITION: Self = Self(StatusCode::FailedPrecondition);
+  /// [`StatusCode::Aborted`] as an error status.
+  pub const ABORTED: Self = Self(StatusCode::Aborted);
+  /// [`StatusCode::OutOfRange`] as an error status.
+  pub const OUT_OF_RANGE: Self = Self(StatusCode::OutOfRange);
+  /// [`StatusCode::Unimplemented`] as an error status.
+  pub const UNIMPLEMENTED: Self = Self(StatusCode::Unimplemented);
+  /// [`StatusCode::Internal`] as an error status.
+  pub const INTERNAL: Self = Self(StatusCode::Internal);
+  /// [`StatusCode::Unavailable`] as an error status.
+  pub const UNAVAILABLE: Self = Self(StatusCode::Unavailable);
+  /// [`StatusCode::DataLoss`] as an error status.
+  pub const DATA_LOSS: Self = Self(StatusCode::DataLoss);
+  /// [`StatusCode::Unauthenticated`] as an error status.
+  pub const UNAUTHENTICATED: Self = Self(StatusCode::Unauthenticated);
+}
 
 /// What the session driver does about a [`ProtocolError`].
 ///
@@ -274,38 +312,38 @@ impl ProtocolError {
         Outcome::Dropped { event: false }
       }
       Self::CallAboveMaxCalls => Outcome::PerCall {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         nx: true,
       },
       Self::LocalCallAboveMaxCalls => Outcome::Local {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         cancel: false,
         nx: true,
       },
       Self::LocalItemTooLarge => Outcome::ReportToProducer {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
       },
       Self::InvalidControlRequestField { rid } => Outcome::PerRequest {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         rid: *rid,
       },
       Self::InvalidHeaderField => Outcome::SessionFatal(CloseCode::ProtocolError),
       Self::UndecodableData(section) => match section {
         DataSection::CallArguments => Outcome::PerCall {
-          status: ErrorStatus(StatusCode::InvalidArgument),
+          status: ErrorStatus::INVALID_ARGUMENT,
           nx: true,
         },
         DataSection::Item { at_caller: false } => Outcome::PerCall {
-          status: ErrorStatus(StatusCode::InvalidArgument),
+          status: ErrorStatus::INVALID_ARGUMENT,
           nx: false,
         },
         DataSection::Item { at_caller: true } => Outcome::Local {
-          status: ErrorStatus(StatusCode::Internal),
+          status: ErrorStatus::INTERNAL,
           cancel: true,
           nx: false,
         },
         DataSection::Result | DataSection::ErrorDetail => Outcome::Local {
-          status: ErrorStatus(StatusCode::Internal),
+          status: ErrorStatus::INTERNAL,
           cancel: false,
           nx: false,
         },
@@ -378,7 +416,7 @@ mod tests {
   fn only_a_per_call_outcome_supplies_a_refusal_status() {
     assert_eq!(
       ProtocolError::CallAboveMaxCalls.outcome().per_call_status(),
-      Some(ErrorStatus(StatusCode::ResourceExhausted))
+      Some(ErrorStatus::RESOURCE_EXHAUSTED)
     );
     assert_eq!(ProtocolError::LocalCallAboveMaxCalls.outcome().per_call_status(), None);
   }
@@ -388,7 +426,7 @@ mod tests {
     assert_eq!(
       ProtocolError::CallAboveMaxCalls.outcome(),
       Outcome::PerCall {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         nx: true
       }
     );
@@ -399,7 +437,7 @@ mod tests {
     assert_eq!(
       ProtocolError::LocalCallAboveMaxCalls.outcome(),
       Outcome::Local {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
         cancel: false,
         nx: true
       }
@@ -411,7 +449,7 @@ mod tests {
     assert_eq!(
       ProtocolError::LocalItemTooLarge.outcome(),
       Outcome::ReportToProducer {
-        status: ErrorStatus(StatusCode::ResourceExhausted),
+        status: ErrorStatus::RESOURCE_EXHAUSTED,
       }
     );
   }
@@ -422,7 +460,7 @@ mod tests {
     assert_eq!(
       subscribe.outcome(),
       Outcome::PerRequest {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         rid: 7
       }
     );
@@ -443,7 +481,7 @@ mod tests {
     assert_eq!(
       undecodable(DataSection::CallArguments),
       Outcome::PerCall {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         nx: true
       }
     );
@@ -454,7 +492,7 @@ mod tests {
     assert_eq!(
       undecodable(DataSection::Item { at_caller: false }),
       Outcome::PerCall {
-        status: ErrorStatus(StatusCode::InvalidArgument),
+        status: ErrorStatus::INVALID_ARGUMENT,
         nx: false
       }
     );
@@ -466,7 +504,7 @@ mod tests {
       assert_eq!(
         undecodable(section),
         Outcome::Local {
-          status: ErrorStatus(StatusCode::Internal),
+          status: ErrorStatus::INTERNAL,
           cancel: false,
           nx: false
         },
@@ -480,7 +518,7 @@ mod tests {
     assert_eq!(
       undecodable(DataSection::Item { at_caller: true }),
       Outcome::Local {
-        status: ErrorStatus(StatusCode::Internal),
+        status: ErrorStatus::INTERNAL,
         cancel: true,
         nx: false
       }
@@ -549,6 +587,36 @@ mod tests {
     for code in 1..=16 {
       let status = StatusCode::try_from(code).expect("codes 1 to 16 are registered");
       assert!(ErrorStatus::try_from(status).is_ok(), "{status:?} should be an error status");
+    }
+  }
+
+  #[test]
+  fn names_every_error_status() {
+    fn named(code: StatusCode) -> Option<ErrorStatus> {
+      match code {
+        StatusCode::Ok => None,
+        StatusCode::Cancelled => Some(ErrorStatus::CANCELLED),
+        StatusCode::Unknown => Some(ErrorStatus::UNKNOWN),
+        StatusCode::InvalidArgument => Some(ErrorStatus::INVALID_ARGUMENT),
+        StatusCode::DeadlineExceeded => Some(ErrorStatus::DEADLINE_EXCEEDED),
+        StatusCode::NotFound => Some(ErrorStatus::NOT_FOUND),
+        StatusCode::AlreadyExists => Some(ErrorStatus::ALREADY_EXISTS),
+        StatusCode::PermissionDenied => Some(ErrorStatus::PERMISSION_DENIED),
+        StatusCode::ResourceExhausted => Some(ErrorStatus::RESOURCE_EXHAUSTED),
+        StatusCode::FailedPrecondition => Some(ErrorStatus::FAILED_PRECONDITION),
+        StatusCode::Aborted => Some(ErrorStatus::ABORTED),
+        StatusCode::OutOfRange => Some(ErrorStatus::OUT_OF_RANGE),
+        StatusCode::Unimplemented => Some(ErrorStatus::UNIMPLEMENTED),
+        StatusCode::Internal => Some(ErrorStatus::INTERNAL),
+        StatusCode::Unavailable => Some(ErrorStatus::UNAVAILABLE),
+        StatusCode::DataLoss => Some(ErrorStatus::DATA_LOSS),
+        StatusCode::Unauthenticated => Some(ErrorStatus::UNAUTHENTICATED),
+      }
+    }
+
+    for code in StatusCode::ALL {
+      let expected = (code != StatusCode::Ok).then_some(code);
+      assert_eq!(named(code).map(StatusCode::from), expected, "{code:?}");
     }
   }
 }

@@ -310,14 +310,14 @@ fn shows_how_many_parameters_a_handler_takes() {
 
 #[test]
 fn keeps_the_status_and_message_of_a_deliberate_error() {
-  let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+  let not_found = ErrorStatus::NOT_FOUND;
   let error = StatusError::new(not_found, "no such user");
   assert_eq!((error.code(), error.msg()), (not_found, "no such user"));
 }
 
 impl crate::service::ServiceError for crate::test_support::Status {
   fn into_status(self) -> StatusError<Self> {
-    StatusError::new(ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(), "invalid").with_detail(self)
+    StatusError::new(ErrorStatus::INVALID_ARGUMENT, "invalid").with_detail(self)
   }
 }
 
@@ -327,7 +327,7 @@ fn converts_declared_details_without_losing_status_or_trailers() {
   use crate::service::ServiceError;
   use crate::test_support::Status;
 
-  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+  let code = ErrorStatus::NOT_FOUND;
   let plain = StatusError::new(code, "missing").with_meta(Default::default());
   let bare: HandlerError = plain.clone().into();
   let typed: HandlerError<Status> = plain.clone().without_detail().into();
