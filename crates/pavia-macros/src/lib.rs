@@ -86,8 +86,8 @@ pub fn client(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Map a contract enum to public error statuses and messages.
 ///
 /// Derive alongside `Contract`. Give each declared variant a mapping such as
-/// `#[service_error(status = NotFound, msg = "missing room {id}")]`.
-/// Use a bare status name other than `Ok`. A decode-only catch-all takes no mapping.
+/// `#[service_error(status = NOT_FOUND, msg = "missing room {id}")]`.
+/// Use the bare name of an `ErrorStatus` constant. A decode-only catch-all takes no mapping.
 /// It yields INTERNAL without detail. Set `#[service_error(server = "relay")]` on
 /// the enum to override the server path independently of `#[pavia(crate = "...")]`.
 ///

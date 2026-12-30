@@ -89,11 +89,11 @@ pub enum NoDetail {}
 ///
 /// #[derive(Contract, ServiceError)]
 /// enum SendError {
-///   #[service_error(status = NotFound, msg = "room not found")]
+///   #[service_error(status = NOT_FOUND, msg = "room not found")]
 ///   RoomNotFound,
-///   #[service_error(status = InvalidArgument, msg = "maximum {max} characters")]
+///   #[service_error(status = INVALID_ARGUMENT, msg = "maximum {max} characters")]
 ///   TooLong { max: u32 },
-///   #[service_error(status = Unavailable, msg = "room unavailable")]
+///   #[service_error(status = UNAVAILABLE, msg = "room unavailable")]
 ///   Unavailable,
 /// }
 ///

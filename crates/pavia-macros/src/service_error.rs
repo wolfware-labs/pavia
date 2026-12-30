@@ -77,9 +77,6 @@ fn mapping(variant: &Variant) -> syn::Result<(Ident, LitStr)> {
         if !input.is_empty() && !input.peek(Token![,]) {
           return Err(invalid);
         }
-        if code.unraw() == "Ok" {
-          return Err(Error::new(code.span(), "Ok is not an error status"));
-        }
         status = Some(code);
       } else if meta.path.is_ident("msg") {
         msg = Some(unique(&meta, &msg)?.parse::<LitStr>()?);
@@ -96,18 +93,6 @@ fn mapping(variant: &Variant) -> syn::Result<(Ident, LitStr)> {
   ))
 }
 
-fn checked_status(server: &Path, code: &Ident) -> TokenStream {
-  let status = quote_spanned!(code.span()=> #server::proto::registry::StatusCode::#code);
-  quote! {
-    const {
-      match #server::proto::error::ErrorStatus::try_new(#status) {
-        ::core::result::Result::Ok(value) => value,
-        ::core::result::Result::Err(_) => ::core::panic!("Ok is not an error status"),
-      }
-    }
-  }
-}
-
 fn arm(server: &Path, variant: &Variant) -> syn::Result<TokenStream> {
   let name = &variant.ident;
   for field in &variant.fields {
@@ -119,13 +104,14 @@ fn arm(server: &Path, variant: &Variant) -> syn::Result<TokenStream> {
     if let Some(attr) = mappings(&variant.attrs).next() {
       return Err(Error::new_spanned(attr, "a catch-all cannot declare an error mapping"));
     }
-    let code = checked_status(server, &Ident::new("Internal", name.span()));
     return Ok(quote! {
-      Self::#name(..) => #server::methods::StatusError::new(#code, "internal error").without_detail()
+      Self::#name(..) => #server::methods::StatusError::new(
+        #server::proto::error::ErrorStatus::INTERNAL, "internal error"
+      ).without_detail()
     });
   }
   let (status, msg) = mapping(variant)?;
-  let code = checked_status(server, &status);
+  let code = quote_spanned!(status.span()=> #server::proto::error::ErrorStatus::#status);
   let used = placeholders(&msg, &variant.fields)?;
   let mut bindings = Vec::new();
   let mut args = Vec::new();

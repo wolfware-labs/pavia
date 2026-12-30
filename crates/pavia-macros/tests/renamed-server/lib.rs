@@ -2,7 +2,7 @@ use endpoint::service::{ServiceError, client, service};
 
 #[derive(endpoint::contract::Contract, ServiceError)]
 pub enum DeliveryError {
-  #[service_error(status = NotFound, msg = "unknown recipient")]
+  #[service_error(status = NOT_FOUND, msg = "unknown recipient")]
   Missing,
 }
 

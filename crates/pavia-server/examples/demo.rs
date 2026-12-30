@@ -49,9 +49,9 @@ const MAX_NAME_CHARS: u32 = 40;
 
 #[derive(Debug, PartialEq, Eq, Contract, ServiceError)]
 enum NameError {
-  #[service_error(status = InvalidArgument, msg = "the name is empty")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "the name is empty")]
   Empty,
-  #[service_error(status = InvalidArgument, msg = "the name is longer than {max} characters")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "the name is longer than {max} characters")]
   TooLong { max: u32 },
 }
 

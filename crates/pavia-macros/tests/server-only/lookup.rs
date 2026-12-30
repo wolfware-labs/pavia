@@ -56,15 +56,15 @@ use pavia_server::service::ServiceError;
 #[derive(Contract, ServiceError)]
 #[pavia(open)]
 enum SendError {
-  #[service_error(msg = "{{limit}} {type} / {max} / {max}", status = InvalidArgument)]
+  #[service_error(msg = "{{limit}} {type} / {max} / {max}", status = INVALID_ARGUMENT)]
   TooLong {
     r#type: String,
     #[pavia(rename = "limit")]
     max: u32,
   },
-  #[service_error(status = InvalidArgument, msg = "{{missing}}")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "{{missing}}")]
   Empty,
-  #[service_error(status = NotFound, msg = "room {{unknown}}")]
+  #[service_error(status = NOT_FOUND, msg = "room {{unknown}}")]
   Missing(String),
   #[pavia(catch_all)]
   Other(String),
@@ -99,7 +99,7 @@ fn uses_both_explicit_paths() {
   #[pavia(crate = "relay::contract")]
   #[service_error(server = "relay")]
   enum Issue {
-    #[service_error(status = NotFound, msg = "missing")]
+    #[service_error(status = NOT_FOUND, msg = "missing")]
     Missing,
   }
   let error = Issue::Missing.into_status();

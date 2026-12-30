@@ -3,9 +3,9 @@ use pavia_server::service::ServiceError;
 
 #[derive(Contract, ServiceError)]
 enum SendError {
-  #[service_error(status = NotFound, msg = "missing")]
+  #[service_error(status = NOT_FOUND, msg = "missing")]
   Missing,
-  #[service_error(status = InvalidArgument, msg = "{name} has limit {max}")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "{name} has limit {max}")]
   Invalid { name: String, max: u32 },
 }
 

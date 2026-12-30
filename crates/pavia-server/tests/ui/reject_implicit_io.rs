@@ -4,7 +4,7 @@ use pavia_server::methods::HandlerError;
 
 #[derive(Contract, ServiceError)]
 enum SendError {
-    #[service_error(status = NotFound, msg = "missing")]
+    #[service_error(status = NOT_FOUND, msg = "missing")]
     Missing,
 }
 

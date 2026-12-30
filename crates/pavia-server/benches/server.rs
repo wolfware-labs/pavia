@@ -773,9 +773,9 @@ fn missing_with_detail() -> Handler {
 
 #[derive(pavia_contract::Contract, ServiceError)]
 enum DeclaredError {
-  #[service_error(status = NotFound, msg = "missing")]
+  #[service_error(status = NOT_FOUND, msg = "missing")]
   Missing,
-  #[service_error(status = InvalidArgument, msg = "maximum {max}")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "maximum {max}")]
   TooLong { max: u32 },
 }
 

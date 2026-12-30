@@ -82,10 +82,10 @@ const INTERNAL: &str = r#"{6: 13, 7: "internal error"}"#;
 
 #[derive(Debug, Contract, thiserror::Error, ServiceError)]
 enum SendError {
-  #[service_error(status = NotFound, msg = "room not found")]
+  #[service_error(status = NOT_FOUND, msg = "room not found")]
   #[error("lookup failed")]
   RoomNotFound,
-  #[service_error(status = InvalidArgument, msg = "maximum {max}")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "maximum {max}")]
   #[error("too long")]
   TooLong { max: u32 },
 }
@@ -128,7 +128,7 @@ impl From<std::io::Error> for SendError {
 #[derive(Contract, ServiceError)]
 #[pavia(open)]
 enum Reason {
-  #[service_error(status = InvalidArgument, msg = "quota")]
+  #[service_error(status = INVALID_ARGUMENT, msg = "quota")]
   Quota,
   #[pavia(catch_all)]
   Other(String),

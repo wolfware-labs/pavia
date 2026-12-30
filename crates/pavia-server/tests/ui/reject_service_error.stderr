@@ -10,12 +10,6 @@ error: missing public message for this error variant
 13 |     Bad,
    |     ^^^
 
-error: Ok is not an error status
-  --> tests/ui/reject_service_error.rs:18:30
-   |
-18 |     #[service_error(status = Ok, msg = "error")]
-   |                              ^^
-
 error: expected a bare status identifier
   --> tests/ui/reject_service_error.rs:24:30
    |
@@ -25,8 +19,8 @@ error: expected a bare status identifier
 error: expected a bare status identifier
   --> tests/ui/reject_service_error.rs:30:30
    |
-30 |     #[service_error(status = StatusCode::NotFound, msg = "error")]
-   |                              ^^^^^^^^^^
+30 |     #[service_error(status = ErrorStatus::NOT_FOUND, msg = "error")]
+   |                              ^^^^^^^^^^^
 
 error: expected a bare status identifier
   --> tests/ui/reject_service_error.rs:36:30
@@ -49,7 +43,7 @@ error: unknown service_error attribute
 error: duplicate service_error attribute
   --> tests/ui/reject_service_error.rs:54:40
    |
-54 |     #[service_error(status = Internal, status = NotFound, msg = "error")]
+54 |     #[service_error(status = INTERNAL, status = NOT_FOUND, msg = "error")]
    |                                        ^^^^^^
 
 error: duplicate service_error attribute
@@ -59,70 +53,70 @@ error: duplicate service_error attribute
    |                                ^^^
 
 error: unknown field in public message
-  --> tests/ui/reject_service_error.rs:66:53
+  --> tests/ui/reject_service_error.rs:66:54
    |
-66 |     #[service_error(status = InvalidArgument, msg = "{bad}")]
-   |                                                     ^^^^^^^
+66 |     #[service_error(status = INVALID_ARGUMENT, msg = "{bad}")]
+   |                                                      ^^^^^^^
 
 error: expected a named field in public message
-  --> tests/ui/reject_service_error.rs:72:53
+  --> tests/ui/reject_service_error.rs:72:54
    |
-72 |     #[service_error(status = InvalidArgument, msg = "{0}")]
-   |                                                     ^^^^^
+72 |     #[service_error(status = INVALID_ARGUMENT, msg = "{0}")]
+   |                                                      ^^^^^
 
 error: expected a named field in public message
-  --> tests/ui/reject_service_error.rs:78:53
+  --> tests/ui/reject_service_error.rs:78:54
    |
-78 |     #[service_error(status = InvalidArgument, msg = "{}")]
-   |                                                     ^^^^
+78 |     #[service_error(status = INVALID_ARGUMENT, msg = "{}")]
+   |                                                      ^^^^
 
 error: format specifiers are not supported in public messages
-  --> tests/ui/reject_service_error.rs:84:53
+  --> tests/ui/reject_service_error.rs:84:54
    |
-84 |     #[service_error(status = InvalidArgument, msg = "{max:?}")]
-   |                                                     ^^^^^^^^^
+84 |     #[service_error(status = INVALID_ARGUMENT, msg = "{max:?}")]
+   |                                                      ^^^^^^^^^
 
 error: expected a field name in public message
-  --> tests/ui/reject_service_error.rs:90:53
+  --> tests/ui/reject_service_error.rs:90:54
    |
-90 |     #[service_error(status = InvalidArgument, msg = "{max.len()}")]
-   |                                                     ^^^^^^^^^^^^^
+90 |     #[service_error(status = INVALID_ARGUMENT, msg = "{max.len()}")]
+   |                                                      ^^^^^^^^^^^^^
 
 error: expected a field name in public message
-  --> tests/ui/reject_service_error.rs:96:53
+  --> tests/ui/reject_service_error.rs:96:54
    |
-96 |     #[service_error(status = InvalidArgument, msg = "{r#type}")]
-   |                                                     ^^^^^^^^^^
+96 |     #[service_error(status = INVALID_ARGUMENT, msg = "{r#type}")]
+   |                                                      ^^^^^^^^^^
 
 error: unknown field in public message
-   --> tests/ui/reject_service_error.rs:102:53
+   --> tests/ui/reject_service_error.rs:102:54
     |
-102 |     #[service_error(status = InvalidArgument, msg = "{limit}")]
-    |                                                     ^^^^^^^^^
+102 |     #[service_error(status = INVALID_ARGUMENT, msg = "{limit}")]
+    |                                                      ^^^^^^^^^
 
 error: unmatched brace in public message
-   --> tests/ui/reject_service_error.rs:108:53
+   --> tests/ui/reject_service_error.rs:108:54
     |
-108 |     #[service_error(status = InvalidArgument, msg = "{max")]
-    |                                                     ^^^^^^
+108 |     #[service_error(status = INVALID_ARGUMENT, msg = "{max")]
+    |                                                      ^^^^^^
 
 error: unmatched brace in public message
-   --> tests/ui/reject_service_error.rs:114:53
+   --> tests/ui/reject_service_error.rs:114:54
     |
-114 |     #[service_error(status = InvalidArgument, msg = "max}")]
-    |                                                     ^^^^^^
+114 |     #[service_error(status = INVALID_ARGUMENT, msg = "max}")]
+    |                                                      ^^^^^^
 
 error: public message placeholders require named fields
-   --> tests/ui/reject_service_error.rs:120:53
+   --> tests/ui/reject_service_error.rs:120:54
     |
-120 |     #[service_error(status = InvalidArgument, msg = "{max}")]
-    |                                                     ^^^^^^^
+120 |     #[service_error(status = INVALID_ARGUMENT, msg = "{max}")]
+    |                                                      ^^^^^^^
 
 error: public message placeholders require named fields
-   --> tests/ui/reject_service_error.rs:126:53
+   --> tests/ui/reject_service_error.rs:126:54
     |
-126 |     #[service_error(status = InvalidArgument, msg = "{max}")]
-    |                                                     ^^^^^^^
+126 |     #[service_error(status = INVALID_ARGUMENT, msg = "{max}")]
+    |                                                      ^^^^^^^
 
 error: ServiceError can only be derived for an enum
    --> tests/ui/reject_service_error.rs:143:8
@@ -139,7 +133,7 @@ error: ServiceError requires a nongeneric enum
 error: a catch-all cannot declare an error mapping
    --> tests/ui/reject_service_error.rs:156:5
     |
-156 |     #[service_error(status = Internal, msg = "other")]
+156 |     #[service_error(status = INTERNAL, msg = "other")]
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: unknown service_error attribute
@@ -148,14 +142,20 @@ error: unknown service_error attribute
 163 |     Bad(#[service_error(from)] String),
     |         ^^^^^^^^^^^^^^^^^^^^^^
 
+error[E0599]: no associated function or constant named `OK` found for struct `ErrorStatus` in the current scope
+  --> tests/ui/reject_service_error.rs:18:30
+   |
+18 |     #[service_error(status = OK, msg = "error")]
+   |                              ^^ associated function or constant not found in `ErrorStatus`
+
 error[E0277]: `Vec<std::string::String>` doesn't implement `std::fmt::Display`
    --> tests/ui/reject_service_error.rs:133:11
     |
 130 | #[derive(Contract, ServiceError)]
     |                    ------------ in this derive macro expansion
 131 | enum NotDisplay {
-132 |     #[service_error(status = InvalidArgument, msg = "{items}")]
-    |                                                      ------- required by this formatting parameter
+132 |     #[service_error(status = INVALID_ARGUMENT, msg = "{items}")]
+    |                                                       ------- required by this formatting parameter
 133 |     Bad { items: Vec<String> },
     |           ^^^^^ `Vec<std::string::String>` cannot be formatted with the default formatter
     |
@@ -164,8 +164,8 @@ error[E0277]: `Vec<std::string::String>` doesn't implement `std::fmt::Display`
     = note: required for `&Vec<std::string::String>` to implement `std::fmt::Display`
     = note: this error originates in the macro `$crate::__export::format_args` which comes from the expansion of the derive macro `ServiceError` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0599]: no variant, associated function, or constant named `Wrong` found for enum `StatusCode` in the current scope
+error[E0599]: no associated function or constant named `NOT_THERE` found for struct `ErrorStatus` in the current scope
    --> tests/ui/reject_service_error.rs:138:30
     |
-138 |     #[service_error(status = Wrong, msg = "error")]
-    |                              ^^^^^ variant, associated function, or constant not found in `StatusCode`
+138 |     #[service_error(status = NOT_THERE, msg = "error")]
+    |                              ^^^^^^^^^ associated function or constant not found in `ErrorStatus`

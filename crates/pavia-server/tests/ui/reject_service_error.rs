@@ -9,13 +9,13 @@ enum MissingStatus {
 
 #[derive(Contract, ServiceError)]
 enum MissingMessage {
-    #[service_error(status = NotFound)]
+    #[service_error(status = NOT_FOUND)]
     Bad,
 }
 
 #[derive(Contract, ServiceError)]
 enum Success {
-    #[service_error(status = Ok, msg = "error")]
+    #[service_error(status = OK, msg = "error")]
     Bad,
 }
 
@@ -27,7 +27,7 @@ enum Numeric {
 
 #[derive(Contract, ServiceError)]
 enum Qualified {
-    #[service_error(status = StatusCode::NotFound, msg = "error")]
+    #[service_error(status = ErrorStatus::NOT_FOUND, msg = "error")]
     Bad,
 }
 
@@ -51,7 +51,7 @@ enum Conversion {
 
 #[derive(Contract, ServiceError)]
 enum Duplicate {
-    #[service_error(status = Internal, status = NotFound, msg = "error")]
+    #[service_error(status = INTERNAL, status = NOT_FOUND, msg = "error")]
     Bad,
 }
 
@@ -63,79 +63,79 @@ enum DuplicateMessage {
 
 #[derive(Contract, ServiceError)]
 enum UnknownField {
-    #[service_error(status = InvalidArgument, msg = "{bad}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{bad}")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Position {
-    #[service_error(status = InvalidArgument, msg = "{0}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{0}")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Empty {
-    #[service_error(status = InvalidArgument, msg = "{}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{}")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Specifier {
-    #[service_error(status = InvalidArgument, msg = "{max:?}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{max:?}")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Access {
-    #[service_error(status = InvalidArgument, msg = "{max.len()}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{max.len()}")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Raw {
-    #[service_error(status = InvalidArgument, msg = "{r#type}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{r#type}")]
     Bad { r#type: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Renamed {
-    #[service_error(status = InvalidArgument, msg = "{limit}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{limit}")]
     Bad { #[pavia(rename = "limit")] max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Opening {
-    #[service_error(status = InvalidArgument, msg = "{max")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{max")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Closing {
-    #[service_error(status = InvalidArgument, msg = "max}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "max}")]
     Bad { max: u32 },
 }
 
 #[derive(Contract, ServiceError)]
 enum Unit {
-    #[service_error(status = InvalidArgument, msg = "{max}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{max}")]
     Bad,
 }
 
 #[derive(Contract, ServiceError)]
 enum Tuple {
-    #[service_error(status = InvalidArgument, msg = "{max}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{max}")]
     Bad(u32),
 }
 
 #[derive(Contract, ServiceError)]
 enum NotDisplay {
-    #[service_error(status = InvalidArgument, msg = "{items}")]
+    #[service_error(status = INVALID_ARGUMENT, msg = "{items}")]
     Bad { items: Vec<String> },
 }
 
 #[derive(Contract, ServiceError)]
 enum UnknownStatus {
-    #[service_error(status = Wrong, msg = "error")]
+    #[service_error(status = NOT_THERE, msg = "error")]
     Bad,
 }
 
@@ -150,16 +150,16 @@ enum Generic<T> {
 #[derive(Contract, ServiceError)]
 #[pavia(open)]
 enum Open {
-    #[service_error(status = Internal, msg = "error")]
+    #[service_error(status = INTERNAL, msg = "error")]
     Bad,
     #[pavia(catch_all)]
-    #[service_error(status = Internal, msg = "other")]
+    #[service_error(status = INTERNAL, msg = "other")]
     Other(String),
 }
 
 #[derive(Contract, ServiceError)]
 enum Inner {
-    #[service_error(status = Internal, msg = "bad")]
+    #[service_error(status = INTERNAL, msg = "bad")]
     Bad(#[service_error(from)] String),
 }
 
