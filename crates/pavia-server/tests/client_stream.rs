@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::__private::{Accepts, Handler, MethodEntry, register_server_method, register_typed};
@@ -69,8 +68,11 @@ fn upload_at_most(gate: Option<Arc<Notify>>) -> MethodEntry<Handler> {
       let mut count = 0;
       while accepts.next().await?.is_some() {
         if count == *max {
-          let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
-          return Err(StatusError::new(code, "more items than allowed").without_detail().into());
+          return Err(
+            StatusError::new(ErrorStatus::OUT_OF_RANGE, "more items than allowed")
+              .without_detail()
+              .into(),
+          );
         }
         count += 1;
       }

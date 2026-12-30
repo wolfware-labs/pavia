@@ -689,8 +689,7 @@ impl Session {
     self.now = now;
     let mut frame = Frame::Error(refusal(status, msg));
     if !self.fits(&frame) {
-      let status = ErrorStatus::try_from(StatusCode::ResourceExhausted).expect("RESOURCE_EXHAUSTED is an error");
-      frame = Frame::Error(refusal(status, "refusal too large".to_owned()));
+      frame = Frame::Error(refusal(ErrorStatus::RESOURCE_EXHAUSTED, "refusal too large".to_owned()));
     }
     self.finish_answer(admission.into_stream(), &frame);
   }

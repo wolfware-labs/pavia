@@ -4,7 +4,6 @@ use proptest::prelude::*;
 use super::budget::{ENTRY_COST, KEY_RECORD, VALUE_COST};
 use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
-use crate::registry::StatusCode;
 use crate::wire::header::key_encodings::{Rules, key_pair};
 use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, KEYS_BUILT, Out, PAIRWISE_KEYS, Sink};
 
@@ -131,7 +130,7 @@ fn reports_undecodable_call_arguments_as_invalid_argument() {
   assert_eq!(
     ProtocolError::UndecodableData(DataSection::CallArguments).outcome(),
     Outcome::PerCall {
-      status: ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(),
+      status: ErrorStatus::INVALID_ARGUMENT,
       nx: true
     }
   );

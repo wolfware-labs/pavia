@@ -37,8 +37,9 @@ use std::collections::BTreeSet;
 
 use data_encoding::BASE64URL_NOPAD;
 use model::{DataModel, form_of};
+use pavia_contract::__private::{Extras, FieldValue, Form, Keys, OwnedForm, Reading, Step, Variant};
 use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types};
-use pavia_contract::{Extras, FieldValue, Form, Keys, OwnedForm, Reading, Step, ValueError, ValueModel, Variant};
+use pavia_contract::{ValueError, ValueModel};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
 
@@ -57,7 +58,7 @@ const UUID_TAG: u64 = 37;
 ///
 /// [`TypedError`] for a value that does not fit `ty`, a type that refers to a name `types` does not
 /// have, an `any` value with no form in `codec`, or a value nested deeper than 16, or with more
-/// than 16 tags on a path ([`Problem::TooDeep`]): a receiver may refuse it (§12.3), so it is
+/// than 16 tags on a path ([`ValueError::TooDeep`]). A receiver may refuse it (§12.3), so it is
 /// refused here, before anything is written, whatever depth this side accepts for its own reads.
 ///
 /// The walk counts the arrays and maps the encoded value holds around each item, struct fields and
@@ -74,10 +75,10 @@ pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec) -> Result<V
 
 /// The [`TypedError`] for a value `data` cannot encode, at `$` until the walk adds its steps.
 fn encode_error(error: data::EncodeError) -> TypedError {
-  TypedError::new(match error {
-    data::EncodeError::TooDeep => Problem::TooDeep,
-    error => Problem::Encode(error),
-  })
+  match error {
+    data::EncodeError::TooDeep => TypedError::value(ValueError::TooDeep),
+    error => TypedError::new(Problem::Encode(error)),
+  }
 }
 
 /// The depth of an array or map built inside `parent` of them, refused with `TooDeep` past the
@@ -86,7 +87,7 @@ fn nested(parent: usize) -> Result<usize, TypedError> {
   if parent < DataLimits::peer().max_depth {
     Ok(parent + 1)
   } else {
-    Err(TypedError::new(Problem::TooDeep))
+    Err(TypedError::value(ValueError::TooDeep))
   }
 }
 
@@ -101,10 +102,9 @@ pub fn decode(ty: &Type, types: &Types, data: &[u8], codec: Codec, limits: &Data
   Walk { types, codec }.typed_of(ty, wire)
 }
 
-/// Why [`encode`] or [`decode`] refused a value and where the problem occurred.
+/// Why encoding, decoding or conversion failed and where the problem occurred.
 ///
-/// [`Self::encode_failure`] reports [`Problem::Encode`] and [`Problem::TooDeep`], and
-/// [`Self::decode_failure`] reports [`Problem::Decode`].
+/// Use [`Self::kind`] to decide how to handle the error and [`Self::problem`] for the exact cause.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{at}: {problem}")]
 pub struct TypedError {
@@ -148,38 +148,27 @@ impl TypedError {
     &self.problem
   }
 
-  /// Returns the codec error in [`Problem::Encode`] or [`data::EncodeError::TooDeep`] for [`Problem::TooDeep`].
-  ///
-  /// Returns `None` if the value does not fit its type or the error came from [`decode`].
+  /// Classifies the problem by how the caller can handle it.
   #[must_use]
-  pub const fn encode_failure(&self) -> Option<data::EncodeError> {
-    match &self.problem {
-      Problem::Encode(error) => Some(*error),
-      Problem::TooDeep => Some(data::EncodeError::TooDeep),
-      Problem::Decode(_) | Problem::Value(_) | Problem::Tag(_) | Problem::UnknownType(_) => None,
-    }
-  }
-
-  /// Returns the codec error in [`Problem::Decode`].
-  ///
-  /// Returns `None` if the value does not fit its type or the error came from [`encode`].
-  #[must_use]
-  pub const fn decode_failure(&self) -> Option<data::DecodeError> {
-    match &self.problem {
-      Problem::Decode(error) => Some(*error),
-      Problem::Encode(_) | Problem::Value(_) | Problem::TooDeep | Problem::Tag(_) | Problem::UnknownType(_) => None,
+  pub const fn kind(&self) -> ErrorKind {
+    match self.problem {
+      Problem::Decode(error) => ErrorKind::Undecodable(error),
+      Problem::Encode(data::EncodeError::TooDeep) | Problem::Value(ValueError::TooDeep) => ErrorKind::TooDeep,
+      Problem::Encode(error) => ErrorKind::Unencodable(error),
+      Problem::Value(ValueError::OverBudget) => ErrorKind::OverBudget,
+      Problem::Value(_) | Problem::Tag(_) | Problem::UnknownType(_) => ErrorKind::Mismatch,
     }
   }
 }
 
 /// Why a typed value was refused.
 ///
-/// [`TypedError::encode_failure`] and [`TypedError::decode_failure`] expose the codec failures
-/// [`Self::Encode`], [`Self::TooDeep`] and [`Self::Decode`].
+/// [`TypedError::kind`] groups these problems by how a caller can handle them.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Problem {
-  /// The value does not fit its contract or failed conversion to or from Rust.
+  /// The value does not fit its contract, failed conversion to or from Rust, or exceeded
+  /// a nesting limit. [`ValueError::TooDeep`] covers both the encoding walk and conversion.
   #[error(transparent)]
   Value(ValueError),
   /// The data section is not one value of its codec (§12.3).
@@ -195,10 +184,25 @@ pub enum Problem {
   /// to it before any item of the value is read.
   #[error("type {0:?} is not defined")]
   UnknownType(String),
-  /// A value to encode that nests deeper than the receiver's depth limit, or holds more tags on a
-  /// path from its root than that limit (§12.3, §5.4.1, [`DataLimits::admits_depth`]).
-  #[error("value nests deeper than the depth limit")]
+}
+
+/// How a caller can handle a [`TypedError`]. [`Problem`] gives the exact cause.
+///
+/// Each new [`ValueError`] variant needs a classification in [`TypedError::kind`].
+/// Unrecognized variants fall back to [`Self::Mismatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErrorKind {
+  /// The data section does not decode to one value within the session's limits.
+  Undecodable(data::DecodeError),
+  /// The value has no form in the codec. [`TypedError::kind`] reports depth limits as [`Self::TooDeep`].
+  Unencodable(data::EncodeError),
+  /// The value exceeds the depth every receiver accepts or the conversion's nesting limit.
   TooDeep,
+  /// The converted value would exceed its storage allowance.
+  OverBudget,
+  /// The value does not fit its contract type.
+  Mismatch,
 }
 
 /// The form a value takes once `ref`s, aliases and the options around it are followed.

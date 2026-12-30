@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Permissive, Principal};
@@ -30,11 +29,10 @@ fn answers_a_handler_invalid_argument_without_nx() {
 
 fn methods() -> Arc<Services> {
   let mut methods = Services::new();
-  for (name, code, msg) in [
-    ("test/busy", StatusCode::ResourceExhausted, "busy"),
-    ("test/invalid", StatusCode::InvalidArgument, "bad input"),
+  for (name, status, msg) in [
+    ("test/busy", ErrorStatus::RESOURCE_EXHAUSTED, "busy"),
+    ("test/invalid", ErrorStatus::INVALID_ARGUMENT, "bad input"),
   ] {
-    let status = ErrorStatus::try_from(code).unwrap();
     let handler = Handler::fallible(0, move |_| async move {
       Err(StatusError::new(status, msg).without_detail().into())
     });

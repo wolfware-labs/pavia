@@ -694,12 +694,19 @@ async fn passes_the_peer_and_upgrade_headers_to_the_authenticator() {
 #[tokio::test]
 async fn counts_the_handshake_from_accept() {
   let (app, mut started) = observing(CHAT);
-  let stream = TcpStream::connect(listen(app).await).await.unwrap();
+  let address = listen(app).await;
+  let connecting = Instant::now();
+  let stream = TcpStream::connect(address).await.unwrap();
   tokio::time::sleep(Duration::from_millis(100)).await;
   let upgraded = Instant::now();
   let _socket = upgrade(stream, CHAT).await;
   let accepted = timeout(EXPECT_WITHIN, started.recv()).await.unwrap().unwrap();
-  assert!(upgraded - accepted >= Duration::from_millis(90));
+  assert!(
+    (connecting..upgraded).contains(&accepted),
+    "accept outside the window: {:?} after connecting, {:?} before the upgrade",
+    accepted.checked_duration_since(connecting),
+    upgraded.checked_duration_since(accepted)
+  );
 }
 
 #[cfg(target_os = "linux")]

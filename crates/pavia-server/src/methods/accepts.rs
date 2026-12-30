@@ -5,7 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
-use pavia_codec::TypedError;
+use pavia_codec::{ErrorKind, TypedError};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
@@ -122,9 +122,10 @@ impl Accepts {
   ///
   /// # Errors
   ///
-  /// - [`AcceptError::Typed`] when an item does not fit its declared type or exceeds a conversion
-  ///   limit, or [`AcceptError::Undecodable`] when the codec cannot decode the item within the
-  ///   session limits (§12.3). Both fail the call with INVALID_ARGUMENT.
+  /// - [`AcceptError::Undecodable`] when the wire value does not decode within the session's
+  ///   [`DataLimits`] (§12.3). The call fails with INVALID_ARGUMENT.
+  /// - [`AcceptError::Typed`] when a decoded item does not fit its declared type or exceeds a
+  ///   conversion limit. The call fails with INVALID_ARGUMENT.
   /// - [`AcceptError::Conversion`] when an item fits the declared type but cannot be converted
   ///   to its Rust type. The call fails with INTERNAL.
   /// - [`AcceptError::Closed`] when the call takes no more items: it was cancelled or answered, or
@@ -176,11 +177,9 @@ impl Accepts {
         let decoded = match &call.typing {
           Some(typing) => {
             let ty = typing.accepts();
-            pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(|error| {
-              match error.decode_failure() {
-                Some(failure) => AcceptError::Undecodable(failure),
-                None => AcceptError::Typed(error),
-              }
+            pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(|error| match error.kind() {
+              ErrorKind::Undecodable(failure) => AcceptError::Undecodable(failure),
+              _ => AcceptError::Typed(error),
             })
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),
@@ -224,11 +223,12 @@ pub enum AcceptError {
   /// with INTERNAL even if the handler ignores the error.
   #[error("the item could not be converted to its Rust type")]
   Conversion(#[source] TypedError),
-  /// The decoded item does not fit its declared type or exceeds a conversion limit.
+  /// The decoded item does not fit its declared type, or conversion to Rust hit a nesting
+  /// or storage limit ([`ErrorKind::TooDeep`] or [`ErrorKind::OverBudget`]).
   #[error("the item does not match the declared input type or exceeds a conversion limit")]
   Typed(#[source] TypedError),
-  /// The item does not decode in the session codec, nests deeper than the depth limit, or decodes
-  /// to more than the decoded-size limit (§12.3). Typed methods also report codec failures here.
+  /// The wire value does not decode in the session codec within its [`DataLimits`] (§12.3).
+  /// This includes depth and decoded-size limits on both typed and untyped methods.
   #[error("the item does not decode")]
   Undecodable(#[source] DecodeError),
   /// The call takes no more items: it was cancelled or answered, or its session has ended.

@@ -133,8 +133,9 @@ pub trait ValueModel {
 
   /// Takes apart the outer layer. Child values stay in their original representation.
   /// Text, arrays and maps must always split into the matching node with the same contents.
-  /// Valid scalars split successfully and have form [`Form::Other`]. A refused value also
-  /// has form [`Form::Other`], so only scalar conversions propagate the split error.
+  /// A valid scalar splits into its corresponding scalar node. Container conversions
+  /// treat a value the model refuses as a non-container. Only scalar conversions
+  /// propagate the split error.
   fn split(value: Self::Value) -> Result<Node<Self::Value>, ValueError>;
 
   /// Builds the outer layer around already converted children.
@@ -167,6 +168,8 @@ pub enum Node<V> {
 }
 
 /// Why a Rust value and its normalized form could not be converted.
+///
+/// Each new variant needs a classification in `pavia_codec::TypedError::kind`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ValueError {
@@ -204,7 +207,8 @@ pub enum ValueError {
   /// The destination storage would exceed its allowance.
   #[error("converted value exceeds the storage limit")]
   OverBudget,
-  /// The conversion crossed a nesting limit.
+  /// A conversion exceeded its nesting limit or the encoding walk exceeded the depth
+  /// every receiver accepts.
   #[error("value nests deeper than the depth limit")]
   TooDeep,
 }

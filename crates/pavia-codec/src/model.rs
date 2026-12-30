@@ -1,4 +1,5 @@
-use pavia_contract::{Bytes, ContractValue, Form, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
+use pavia_contract::__private::Form;
+use pavia_contract::{Bytes, ContractValue, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
 use pavia_proto::data::{DEPTH_CEILING, DataLimits, Value};
 
 use crate::{TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};
@@ -12,7 +13,7 @@ const MAX_VALUE_DEPTH: usize = 2 * DEPTH_CEILING;
 /// The codec reports conversion failures through [`crate::Problem::Value`].
 /// Writing a catch-all returns [`ValueError::CatchAllNotEncodable`]. A value the model cannot
 /// represent returns [`ValueError::Expected`] or [`ValueError::OutOfRange`]. Excessive nesting
-/// returns [`ValueError::TooDeep`].
+/// returns [`ValueError::TooDeep`], classified as [`crate::ErrorKind::TooDeep`] just as in [`crate::encode`].
 /// Custom [`ContractValue`] implementations can return other [`ValueError`] variants.
 pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
   convert(DataLimits::peer(), |context| context.write(value))

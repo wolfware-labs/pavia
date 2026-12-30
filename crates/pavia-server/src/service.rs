@@ -9,8 +9,8 @@ pub use proxy::{CallTarget, CallingSession, NotifyError, NotifyTarget};
 
 use std::marker::PhantomData;
 
-use pavia_codec::{Problem, TypedError};
-use pavia_contract::{ContractValue, ValueError};
+use pavia_codec::{ErrorKind, TypedError};
+use pavia_contract::ContractValue;
 pub use pavia_macros::{ServiceError, client, service};
 
 use crate::methods::registration::{Batch, register_service};
@@ -201,21 +201,22 @@ impl<T: ContractValue> Yields<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`ItemError`] if the value cannot be encoded or the session refuses it.
+  /// Returns [`ItemError::Encode`] when the session codec cannot represent the item or a
+  /// nesting limit stops conversion or encoding. Other conversion errors and type mismatches
+  /// return [`ItemError::Typed`]. A session refusal returns [`ItemError::Refused`].
   pub async fn send(&mut self, item: T) -> Result<(), ItemError> {
     self.inner.send_with(move || pavia_codec::to_value(&item)).await
   }
 }
 
 pub(crate) fn exceeds_limit(error: &TypedError) -> bool {
-  matches!(error.problem(), Problem::Value(ValueError::TooDeep | ValueError::OverBudget))
+  matches!(error.kind(), ErrorKind::TooDeep | ErrorKind::OverBudget)
 }
 
 pub(crate) mod adapter {
   use pavia_contract::ContractValue;
   use pavia_proto::data::Value;
   use pavia_proto::error::ErrorStatus;
-  use pavia_proto::registry::StatusCode;
 
   use super::{Accepts, NoDetail, ServiceError, Yields, exceeds_limit};
   use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
@@ -383,8 +384,7 @@ pub(crate) mod adapter {
   pub fn read_arguments<T: ContractValue>(ctx: &HandlerContext, args: Vec<Value>) -> Result<T, HandlerError<Value>> {
     pavia_codec::from_value(Value::Array(args), ctx.limits()).map_err(|error| {
       if exceeds_limit(&error) {
-        let code = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("only OK is not an error");
-        StatusError::new(code, "arguments exceed conversion limits")
+        StatusError::new(ErrorStatus::INVALID_ARGUMENT, "arguments exceed conversion limits")
           .without_detail()
           .into()
       } else {

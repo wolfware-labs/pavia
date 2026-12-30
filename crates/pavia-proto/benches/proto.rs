@@ -954,7 +954,6 @@ fn session_call_refuse(c: &mut Criterion) {
   let hello = hello_ws();
   let call = handshake_case("call-unary-ws");
   let now = Instant::now();
-  let status = ErrorStatus::try_from(StatusCode::Unimplemented).expect("an error status");
   let refuse = |session: &mut Session, msg: &str| {
     session.handle_input(Input::Message(black_box(call.clone())), now);
     let Some(Output::Call {
@@ -963,7 +962,7 @@ fn session_call_refuse(c: &mut Criterion) {
     else {
       panic!("expected a call on stream 2");
     };
-    session.refuse(admission, status, msg.to_owned(), now);
+    session.refuse(admission, ErrorStatus::UNIMPLEMENTED, msg.to_owned(), now);
   };
   let mut session = established(&config, &hello, now);
   let unknown = "unknown method";

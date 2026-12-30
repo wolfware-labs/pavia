@@ -8,7 +8,6 @@ use futures_util::StreamExt;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{MetaName, MetaValue};
-use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::{Failure, Handler, MethodEntry, register_server_method};
 use pavia_server::contract::Contract;
@@ -21,9 +20,12 @@ use serde_json::json;
 
 fn not_found() -> Handler {
   Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
     let detail = Value::Map(vec![(Value::Text("id".into()), Value::Text("u1".into()))]);
-    Err(StatusError::new(code, "no such user").with_detail(detail).into())
+    Err(
+      StatusError::new(ErrorStatus::NOT_FOUND, "no such user")
+        .with_detail(detail)
+        .into(),
+    )
   })
 }
 
@@ -98,10 +100,10 @@ enum Manual {
 impl ServiceError for Manual {
   fn into_status(self) -> StatusError<Self> {
     let (status, msg) = match &self {
-      Self::RoomNotFound => (StatusCode::NotFound, "room not found".to_owned()),
-      Self::TooLong { max } => (StatusCode::InvalidArgument, format!("maximum {max}")),
+      Self::RoomNotFound => (ErrorStatus::NOT_FOUND, "room not found".to_owned()),
+      Self::TooLong { max } => (ErrorStatus::INVALID_ARGUMENT, format!("maximum {max}")),
     };
-    StatusError::new(ErrorStatus::try_from(status).unwrap(), msg).with_detail(self)
+    StatusError::new(status, msg).with_detail(self)
   }
 }
 
@@ -144,7 +146,7 @@ impl ServiceError for Rejection {
       Reason::Other(name) => name.as_str(),
     };
     let meta = [(MetaName::try_from("x-reason").unwrap(), MetaValue::Text(reason.into()))];
-    StatusError::new(ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(), "rejected")
+    StatusError::new(ErrorStatus::INVALID_ARGUMENT, "rejected")
       .with_detail(self)
       .with_meta(meta.into_iter().collect())
   }
@@ -206,7 +208,7 @@ impl Chat for Rooms {
   }
 
   async fn plain(&self) -> Result<(), HandlerError> {
-    Err(StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "room not found").into())
+    Err(StatusError::new(ErrorStatus::NOT_FOUND, "room not found").into())
   }
 
   async fn reject(&self, reason: Reason) -> Result<(), Rejection> {

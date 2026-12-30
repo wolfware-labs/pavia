@@ -763,8 +763,11 @@ fn call_refusal_bench(c: &mut Criterion, name: &str, method: &str, authorizer: i
 
 fn missing_with_detail() -> Handler {
   Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).expect("an error status");
-    Err(StatusError::new(code, "missing").with_detail(Value::Unsigned(42)).into())
+    Err(
+      StatusError::new(ErrorStatus::NOT_FOUND, "missing")
+        .with_detail(Value::Unsigned(42))
+        .into(),
+    )
   })
 }
 
@@ -1043,7 +1046,7 @@ fn session_loopback_failed_answers(c: &mut Criterion) {
       client.reply(2).await
     });
     assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)));
-    assert_eq!(value_at(&reply.header, 7).and_then(ciborium::Value::as_text), Some(message));
+    assert_eq!(reply.message(), Some(message));
     assert_eq!(reply.data, data);
     assert_eq!(value_at(&reply.header, 45), None);
   };
@@ -1081,10 +1084,9 @@ fn log_notification_status(c: &mut Criterion) {
     let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
     let (mut methods, mut ticks) = declared_methods();
     let entries = Arc::get_mut(&mut methods).expect("the registry is still private");
-    let code = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
     let message = format!("{content}private tail");
     let handler = Handler::fallible(0, move |_| {
-      let status = StatusError::new(code, message.clone()).without_detail();
+      let status = StatusError::new(ErrorStatus::INVALID_ARGUMENT, message.clone()).without_detail();
       async move { Err(status.into()) }
     });
     register_server_method(entries, "bench/status", MethodEntry::notify(handler)).expect("a new name");
@@ -1379,6 +1381,10 @@ impl Reply {
   fn status(&self) -> Option<i128> {
     integer_at(&self.header, 6)
   }
+
+  fn message(&self) -> Option<&str> {
+    value_at(&self.header, 7)?.as_text()
+  }
 }
 
 fn value_at(header: &ciborium::Value, key: i128) -> Option<&ciborium::Value> {
@@ -1498,8 +1504,11 @@ fn client_stream_with(hello: Vec<u8>, register: Register) -> (Runtime, Client, m
     let mut count = 0;
     while accepts.next().await?.is_some() {
       if count == *max {
-        let code = ErrorStatus::try_from(StatusCode::OutOfRange).expect("a status an error carries");
-        return Err(StatusError::new(code, "more items than allowed").without_detail().into());
+        return Err(
+          StatusError::new(ErrorStatus::OUT_OF_RANGE, "more items than allowed")
+            .without_detail()
+            .into(),
+        );
       }
       count += 1;
     }

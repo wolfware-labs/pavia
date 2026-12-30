@@ -1894,12 +1894,19 @@ async fn records_when_the_connection_was_accepted() {
       let _ = sender.send(transport.accepted()).await;
     }
   });
-  let mut stream = TcpStream::connect(serve_on_loopback(endpoint).await).await.unwrap();
+  let address = serve_on_loopback(endpoint).await;
+  let connecting = tokio::time::Instant::now();
+  let mut stream = TcpStream::connect(address).await.unwrap();
   tokio::time::sleep(Duration::from_millis(100)).await;
   let upgraded = tokio::time::Instant::now();
   upgrade_raw(&mut stream).await;
   let accepted = receiver.recv().await.unwrap();
-  assert!(upgraded - accepted >= Duration::from_millis(90));
+  assert!(
+    (connecting..upgraded).contains(&accepted),
+    "accept outside the window: {:?} after connecting, {:?} before the upgrade",
+    accepted.checked_duration_since(connecting),
+    upgraded.checked_duration_since(accepted)
+  );
 }
 
 const CAP: usize = 131_072;

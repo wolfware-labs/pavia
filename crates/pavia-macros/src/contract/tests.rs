@@ -40,19 +40,19 @@ fn expansion_reads_through_shape_operations() {
   for output in [&record, &unit] {
     assert!(output.contains("relay :: __private :: read_record"), "{output}");
     assert!(output.contains("relay :: __private :: write_record"), "{output}");
-    assert!(output.contains("relay :: Record"), "{output}");
+    assert!(output.contains("relay :: __private :: Record"), "{output}");
     assert!(!output.contains("__pavia_key"), "{output}");
   }
-  assert!(record.contains("relay :: FieldShape :: optional"), "{record}");
+  assert!(record.contains("relay :: __private :: FieldShape :: optional"), "{record}");
   for operation in [
     "relay :: __private :: read_variant",
     "relay :: __private :: write_unit",
     "relay :: __private :: write_payload",
     "relay :: __private :: write_catch_all",
-    "relay :: Choice",
+    "relay :: __private :: Choice",
     "relay :: __private :: Chosen",
-    r#"relay :: VariantShape :: unit ("Empty")"#,
-    r#"relay :: VariantShape :: data ("Text")"#,
+    r#"relay :: __private :: VariantShape :: unit ("Empty")"#,
+    r#"relay :: __private :: VariantShape :: data ("Text")"#,
     "__pavia_payload . read_record",
     "__pavia_payload . read_tuple",
   ] {
@@ -64,6 +64,14 @@ fn expansion_reads_through_shape_operations() {
     assert!(output.contains("__pavia_items . read_next"), "{output}");
   }
   for output in [&record, &unit, &tuple, &choice] {
+    for path in [
+      "relay :: Record",
+      "relay :: Choice",
+      "relay :: FieldShape",
+      "relay :: VariantShape",
+    ] {
+      assert!(!output.contains(path), "{path} in {output}");
+    }
     assert!(!output.contains("container ("), "{output}");
     assert!(!output.contains("ValueError ::"), "{output}");
   }

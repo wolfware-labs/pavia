@@ -39,7 +39,6 @@ use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::contract::Contract;
 use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
 use pavia_server::proto::error::ErrorStatus;
-use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
 use pavia_server::sessions::CallOptions;
@@ -68,8 +67,7 @@ fn check_name(name: &str) -> Result<&str, NameError> {
 }
 
 fn invalid_argument(message: String) -> StatusError {
-  let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("INVALID_ARGUMENT is an error status");
-  StatusError::new(invalid, message)
+  StatusError::new(ErrorStatus::INVALID_ARGUMENT, message)
 }
 
 #[service(rename = "greeting")]
@@ -263,6 +261,7 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
   use pavia_server::proto::data::Value;
+  use pavia_server::proto::error::ErrorStatus;
   use pavia_server::service::ServiceError;
 
   use super::{
@@ -350,7 +349,7 @@ mod tests {
   fn refuses_an_empty_name_with_its_variant_as_the_detail() {
     assert_eq!(
       NameError::Empty.into_status(),
-      invalid_argument("the name is empty".to_owned()).with_detail(NameError::Empty)
+      StatusError::new(ErrorStatus::INVALID_ARGUMENT, "the name is empty").with_detail(NameError::Empty)
     );
   }
 
