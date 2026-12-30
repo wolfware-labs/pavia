@@ -5,52 +5,30 @@ mod page;
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::pin::Pin;
-use std::sync::Arc;
 
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Authenticator};
 use pavia_server::manifest;
 use pavia_server::service::Services;
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Accept, Config, Endpoint, Serving};
 use tokio::net::TcpListener;
 
 pub use page::Page;
 
-/// The task that runs one example session after an upgrade.
-pub type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-/// The endpoint configuration and handler before the listener supplies its origins.
-pub type EndpointParts<H> = (Config, H);
-
-/// Builds the parts of an endpoint at `/rt` with the registered contract and an allow-all authorizer.
+/// Builds an example endpoint at `/rt` with the registered contract and an allow-all authorizer.
 /// `name` is the service name in the manifest written by [`keep_current`] and the page's generated client.
-/// Pass clones of `sessions` and `services` to share them with an
-/// [`EndpointContext`](pavia_server::methods::EndpointContext).
+/// Clone [`Endpoint::context`] to send notifications from a background task.
 ///
 /// # Errors
 ///
 /// Returns an error if the contract cannot be built or published.
 pub fn endpoint<A: Authenticator + 'static>(
   name: &str,
-  sessions: Registry,
-  services: Arc<Services>,
+  services: Services,
   authenticator: A,
-) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
+) -> anyhow::Result<Endpoint<Serving>> {
   let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &services)?)?;
-  let authenticator = Arc::new(authenticator);
-  let authorizer = Arc::new(AllowAll);
-  Ok((config, move |transport| -> Session {
-    let services = Arc::clone(&services);
-    let sessions = sessions.clone();
-    let authenticator = Arc::clone(&authenticator);
-    let authorizer = Arc::clone(&authorizer);
-    Box::pin(async move {
-      session::run(transport, &sessions, &services, authenticator.as_ref(), &authorizer).await;
-    })
-  }))
+  Ok(Endpoint::serving(config, services, authenticator, AllowAll))
 }
 
 /// Serves the built page and endpoint on an ephemeral loopback port.
@@ -58,11 +36,7 @@ pub fn endpoint<A: Authenticator + 'static>(
 /// # Errors
 ///
 /// Returns a page loading, binding or listener error.
-pub async fn run<H, F>(endpoint: EndpointParts<H>, page_dir: &Path) -> anyhow::Result<()>
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+pub async fn run<H: Accept>(endpoint: Endpoint<H>, page_dir: &Path) -> anyhow::Result<()> {
   let page = Page::load(page_dir)?;
   serve(bind().await?, endpoint, page).await
 }
@@ -83,15 +57,11 @@ fn loopback(address: SocketAddr) -> anyhow::Result<()> {
 ///
 /// Returns an error if the listener address is unavailable or outside loopback,
 /// or if the listener fails.
-pub async fn serve<H, F>(listener: TcpListener, (config, handler): EndpointParts<H>, page: Page) -> anyhow::Result<()>
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+pub async fn serve<H: Accept>(listener: TcpListener, endpoint: Endpoint<H>, page: Page) -> anyhow::Result<()> {
   let address = listener.local_addr()?;
   loopback(address)?;
-  let head_timeout = config.header_read_timeout;
-  let endpoint = Endpoint::new(config.with_origins(origin::for_listener(address)), handler);
+  let head_timeout = endpoint.config().header_read_timeout;
+  let endpoint = endpoint.with_origins(origin::for_listener(address));
   let router = pavia_axum::router(endpoint).merge(page.router());
   println!("listening http://{address}/");
   pavia_axum::serve(listener, router, head_timeout).await.map_err(Into::into)

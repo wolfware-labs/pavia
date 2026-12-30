@@ -8,18 +8,20 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::Config as SessionConfig;
+use pavia_proto::session::{Config as SessionConfig, ValidConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_server::__private::{MethodEntry, register_client_method};
+use pavia_server::auth::AllowAll;
 use pavia_server::methods::{EndpointContext, MethodName};
 use pavia_server::service::Services;
 use pavia_server::sessions::{CallOptions, DEFAULT_CALL_DEADLINE, GroupName, Registry, Target, UserId};
+use pavia_server::websocket::{Config, Endpoint};
 use tokio::time::timeout;
 
-use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, until, welcomed, welcomed_with_codec};
+use support::{EXPECT_WITHIN, Socket, TestUser, endpoint, receive, send, until, welcomed, welcomed_with_codec};
 
 async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId); 2]) {
-  let registry = Registry::new();
+  let registry = pavia_server::__private::session_registry();
   let mut methods = Services::new();
   register_client_method(&mut methods, "ui/value", MethodEntry::notify(()).param::<u64>("value")).unwrap();
   register_client_method(&mut methods, "ui/confirm", MethodEntry::call(()).returns::<bool>()).unwrap();
@@ -29,7 +31,7 @@ async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId)
     config.codecs = vec![Codec::Json, Codec::Cbor];
   }
   let endpoint = endpoint(registry.clone(), Arc::clone(&methods), config);
-  let context = EndpointContext::new(registry.clone(), &methods, endpoint.config());
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let a = welcomed_with_codec(&endpoint, &registry, 1, Some("ana"), first).await;
   let b = welcomed(&endpoint, &registry, 1, None).await;
   (registry, context, [a, b])
@@ -84,6 +86,37 @@ async fn check_target(
     }
     quiet(socket).await;
   }
+}
+
+#[tokio::test]
+async fn the_endpoint_context_lists_live_sessions_by_user_and_group() {
+  let config = Config::new("/rt", &ValidConfig::default());
+  let endpoint = Endpoint::serving(config, Services::new(), TestUser::Bearer, AllowAll);
+  let context = endpoint.context();
+  let sessions = context.sessions();
+  let group = GroupName::parse("lobby").unwrap();
+  let (other, _) = welcomed(&endpoint, sessions, 1, Some("bo")).await;
+  assert!(sessions.user_sessions("ana").is_empty());
+  assert!(sessions.group_members(group.as_str()).is_empty());
+
+  let (first, a) = welcomed(&endpoint, sessions, 1, Some("ana")).await;
+  assert_eq!(context.add_to_group(&a, &group), Ok(true));
+  assert_eq!(sessions.user_sessions("ana"), std::slice::from_ref(&a));
+  assert_eq!(sessions.group_members(group.as_str()), std::slice::from_ref(&a));
+
+  let (second, b) = welcomed(&endpoint, sessions, 1, Some("ana")).await;
+  assert_eq!(context.add_to_group(&b, &group), Ok(true));
+  for ids in [sessions.user_sessions("ana"), sessions.group_members(group.as_str())] {
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&a) && ids.contains(&b));
+  }
+
+  assert_eq!(sessions.len(), 3);
+  drop((first, second, other));
+  timeout(EXPECT_WITHIN, until(|| sessions.is_empty())).await.unwrap();
+  assert_eq!(sessions.len(), 0);
+  assert!(sessions.user_sessions("ana").is_empty());
+  assert!(sessions.group_members(group.as_str()).is_empty());
 }
 
 #[tokio::test]

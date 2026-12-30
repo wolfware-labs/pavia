@@ -1,4 +1,4 @@
-//! Server-stream calls (§8.3) played as scripts against `session::run`, in the cbor and json codecs:
+//! Server-stream calls (§8.3) played as scripts against `session::run_session`, in the cbor and json codecs:
 //! a handler's items go out as ITEM in order and its return ends the call with END or ERROR.
 
 mod runner;

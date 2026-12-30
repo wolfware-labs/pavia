@@ -25,12 +25,11 @@ Build a separate set of services for each endpoint. Call `Services::add` before 
 The inline sample serves `chat/echo` and `admin/status` on separate endpoints alongside a health check.
 
 ```rust
-use axum::{Router, routing::get};
+use axum::{Router, extract::State, routing::get};
 use pavia_axum::{router, serve};
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::proto::session::ValidConfig;
 use pavia_server::service::{Services, service};
-use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,35 +53,36 @@ trait Admin {
   async fn status(&self) -> String;
 }
 
-struct Health;
+struct AppState {
+  health: String,
+  status: String,
+}
+
+struct Health {
+  state: Arc<AppState>,
+}
 
 impl Admin for Health {
   async fn status(&self) -> String {
-    "ready".into()
+    self.state.status.clone()
   }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let endpoint = |path, services: Services| {
-    let services = Arc::new(services);
-    let sessions = Registry::new();
-    Endpoint::new(Config::new(path, &ValidConfig::default()), move |transport| {
-      let services = Arc::clone(&services);
-      let sessions = sessions.clone();
-      async move {
-        pavia_server::session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
-      }
-    })
+  let state = Arc::new(AppState { health: "ok".into(), status: "ready".into() });
+  let endpoint = |path, services| {
+    Endpoint::serving(Config::new(path, &ValidConfig::default()), services, Permissive, AllowAll)
   };
   let mut chat = Services::new();
   chat.add(ChatService::new(Echo))?;
   let mut admin = Services::new();
-  admin.add(AdminService::new(Health))?;
+  admin.add(AdminService::new(Health { state: Arc::clone(&state) }))?;
   let app = Router::new()
-    .route("/health", get(|| async { "ok" }))
+    .route("/health", get(async |State(state): State<Arc<AppState>>| state.health.clone()))
     .merge(router(endpoint("/rt", chat)))
-    .merge(router(endpoint("/admin/rt", admin)));
+    .merge(router(endpoint("/admin/rt", admin)))
+    .with_state(state);
   let listener = TcpListener::bind("127.0.0.1:0").await?;
   serve(listener, app, Duration::from_secs(10)).await?;
   Ok(())
@@ -91,9 +91,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace root with `cargo run -p pavia-axum --example two_endpoints`. It prints a loopback address and serves `chat/echo` at `/rt` and `admin/status` at `/admin/rt`. Both endpoints accept anonymous clients. The path name `/admin/rt` grants no protection.
 
-Give each endpoint its own `Registry::new()` and `Services::new()`. Clone the session registry only inside that endpoint's handler. A clone shares every session with the original. Sharing it between endpoints lets `Target::all()` reach clients on both. [#497](https://github.com/wolfware-labs/pavia/issues/497) tracks enforcement of one session registry per endpoint.
-
 A plain GET to either endpoint returns 426. Each endpoint also reserves a contract path, such as `/rt/.well-known/pavia/contract`. The inline sample leaves publication disabled, so that path returns 404. The runnable example uses `Config::with_manifest` on both endpoints. Anyone who can reach either contract path can read the contract before authentication.
+
+## Share application state
+
+Build the service with its dependencies before calling `Services::add`. In the example, `Health` owns a clone of the same `Arc<AppState>` that `Router::with_state` gives to the HTTP route. The route extracts `State`. Each RPC borrows the service through `&self`, even after a reconnect. To test a handler without a socket, construct the service with fake dependencies and call the trait method directly.
+
+`Endpoint::serving` takes the completed services and creates a fresh session registry. Clones of that endpoint share its sessions. A send to `Target::all()` through `HandlerContext::endpoint()` stays on that endpoint, even if another service shares the application state. For background sends, clone `endpoint.context()` before mounting. Set `Config::max_groups` to limit group memberships per session. Zero disables joins.
+
+Keep per-session data separate from the shared service ([#112](https://github.com/wolfware-labs/pavia/issues/112)). Authentication and authorization still apply to each client. For mutable state, release a `std::sync::Mutex` guard before any `.await`. Holding it across a suspension makes the future fail the handler's `Send` bound. A panic while holding the lock can poison it, so handle the error on the next lock attempt.
+
+In 0.3.0 the router takes `H: pavia_server::websocket::Accept`. Existing transport closures passed to `Endpoint::new` implement it automatically. If you specify the generic arguments explicitly, use `router::<(), _>(endpoint)` for an app with no missing state.
 
 ## Paths
 

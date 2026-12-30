@@ -16,10 +16,9 @@ use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::{Shape, Side};
 use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::auth::{AllowAll, Principal};
-use pavia_server::methods::{HandlerError, MethodName};
+use pavia_server::methods::{EndpointContext, HandlerError, MethodName};
 use pavia_server::service::Services;
-use pavia_server::session;
-use pavia_server::sessions::{CallOptions, GroupName, Registry};
+use pavia_server::sessions::{CallOptions, GroupName};
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use support::{EXPECT_WITHIN, Socket, TestUser, receive, send, until, welcomed};
 use tokio::sync::mpsc;
@@ -81,7 +80,7 @@ fn methods(live: &Arc<AtomicUsize>) -> Services {
 
 struct Peer {
   socket: Socket,
-  registry: Registry,
+  context: EndpointContext,
   id: SessionId,
   ended: mpsc::UnboundedReceiver<Ending>,
 }
@@ -95,13 +94,14 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   config.idle_timeout = Duration::from_millis(300);
   let config = config.validate().unwrap();
   let methods = Arc::new(methods(live));
-  let registry = Registry::new();
+  let registry = pavia_server::__private::session_registry();
   let sessions = registry.clone();
+  let session_methods = Arc::clone(&methods);
   let (report, ended) = mpsc::unbounded_channel();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let (sessions, methods, report) = (sessions.clone(), Arc::clone(&methods), report.clone());
+    let (sessions, methods, report) = (sessions.clone(), Arc::clone(&session_methods), report.clone());
     async move {
-      let ending = session::run(
+      let ending = pavia_server::__private::run_session(
         transport,
         &sessions,
         &methods,
@@ -112,10 +112,11 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
       report.send(ending).unwrap();
     }
   });
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let (socket, id) = welcomed(&endpoint, &registry, CALLS as u64, None).await;
   Peer {
     socket,
-    registry,
+    context,
     id,
     ended,
   }
@@ -133,14 +134,15 @@ async fn check_end(trigger: Trigger) {
   let live = Arc::new(AtomicUsize::new(0));
   let Peer {
     mut socket,
-    registry,
+    context,
     id,
     mut ended,
   } = connect(&live).await;
+  let registry = context.sessions();
   assert_eq!(registry.user_sessions(USER), std::slice::from_ref(&id));
   let groups = ["lobby", "room:42"].map(|name| GroupName::parse(name).unwrap());
   for group in &groups {
-    assert_eq!(registry.add_to_group(&id, group), Ok(true));
+    assert_eq!(context.add_to_group(&id, group), Ok(true));
   }
   for index in 0..CALLS {
     let (method, shape) = [("peer/stream", 1), ("peer/collect", 2), ("peer/bidi", 3)][index % 3];
@@ -156,9 +158,9 @@ async fn check_end(trigger: Trigger) {
   until(|| live.load(Ordering::SeqCst) == CALLS).await;
   let mut calls = JoinSet::new();
   for _ in 0..CALLS {
-    let (registry, id) = (registry.clone(), id.clone());
+    let (context, id) = (context.clone(), id.clone());
     calls.spawn(async move {
-      registry
+      context
         .call(&id, &MethodName::parse(CONFIRM).unwrap(), vec![], CallOptions::default())
         .await
     });
@@ -225,11 +227,11 @@ async fn refuses_a_call_after_the_session_ended() {
   timeout(EXPECT_WITHIN, async {
     let Peer {
       socket,
-      registry,
+      context,
       id,
       mut ended,
     } = connect(&Arc::new(AtomicUsize::new(0))).await;
-    let handle = registry.get(&id).unwrap();
+    let handle = context.sessions().get(&id).unwrap();
     drop(socket);
     assert_eq!(ended.recv().await, Some(Ending::TransportLost));
     let error = handle

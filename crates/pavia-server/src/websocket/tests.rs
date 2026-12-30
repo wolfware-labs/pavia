@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Handover, Received, SUBPROTOCOL, Transport, is_key};
+use crate::auth::{AllowAll, Permissive};
 use crate::methods::MethodEntry;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
@@ -36,6 +37,53 @@ use crate::test_support::{
 };
 
 const PATH: &str = "/rt";
+
+#[test]
+fn serving_endpoint_debug_names_its_handler() {
+  let config = Config::new(PATH, &ValidConfig::default());
+  let endpoint = Endpoint::serving(config, Services::new(), Permissive, AllowAll);
+  assert!(format!("{endpoint:?}").contains("Serving"));
+}
+
+#[test]
+fn serving_keeps_the_complete_declarations_and_releases_the_service_on_drop() {
+  use super::Serving;
+
+  #[crate::service::service(crate = "crate")]
+  trait Counter {
+    async fn count(&self) -> u32;
+  }
+
+  impl Counter for u32 {
+    async fn count(&self) -> u32 {
+      *self
+    }
+  }
+
+  #[crate::service::client(crate = "crate")]
+  trait Events {
+    #[pavia(notify)]
+    fn tick(value: u32);
+    fn confirm() -> bool;
+  }
+
+  let state = Arc::new(12_u32);
+  let weak = Arc::downgrade(&state);
+  let mut services = Services::new();
+  services.add(CounterService::from(state)).unwrap().add(EventsClient).unwrap();
+  let declarations = Arc::clone(services.registry.client_declarations());
+  let config = Config::new(PATH, &ValidConfig::default());
+  assert_eq!(config.max_groups, crate::sessions::DEFAULT_MAX_GROUPS);
+  let endpoint: Endpoint<Serving> = Endpoint::serving(config, services, Permissive, AllowAll);
+  let stored = endpoint.clone();
+  drop(endpoint);
+  assert!(weak.upgrade().is_some());
+  let context = stored.context().clone();
+  assert_eq!(context.delivery().client.len(), 2);
+  assert!(Arc::ptr_eq(&context.delivery().client, &declarations));
+  drop(stored);
+  assert!(weak.upgrade().is_none());
+}
 
 async fn session(mut transport: Transport) {
   while let Some(Ok(received)) = transport.recv().await {
@@ -225,6 +273,20 @@ async fn keeps_an_origin_policy_on_its_own_config_clone() {
   let request = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\nOrigin: https://app.example\r\n");
   for (config, expected) in [(configured, 101), (original, 403)] {
     let response = head(&mut connection(config), &request).await;
+    assert!(response.starts_with(&format!("HTTP/1.1 {expected} ")), "{response}");
+  }
+}
+
+#[tokio::test]
+async fn keeps_an_origin_policy_on_its_own_endpoint_clone() {
+  let original = endpoint();
+  let allowed = AllowedOrigins::new(["https://app.example"]).unwrap();
+  let configured = original.clone().with_origins(allowed);
+  let request = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\nOrigin: https://app.example\r\n");
+  for (endpoint, expected) in [(configured, 101), (original, 403)] {
+    let (mut client, server) = tokio::io::duplex(4096);
+    tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
+    let response = head(&mut client, &request).await;
     assert!(response.starts_with(&format!("HTTP/1.1 {expected} ")), "{response}");
   }
 }

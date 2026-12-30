@@ -3,8 +3,8 @@
 //! Merge [`router`] into the application. [`serve()`] supplies [`Peer`] and bounds the wait for
 //! each HTTP request head.
 //! [`pavia_server::websocket::Endpoint::respond`] handles both paths and fills the
-//! [`pavia_server::auth::RequestContext`] for upgrades. Give every endpoint a fresh
-//! [`pavia_server::sessions::Registry`] so notifications stay on that endpoint.
+//! [`pavia_server::auth::RequestContext`] for upgrades. [`pavia_server::websocket::Endpoint::serving`]
+//! gives each endpoint its own session registry.
 //!
 //! Upgrades carrying `Origin` get 403 by default. Set
 //! [`pavia_server::websocket::Config::with_origins`] with the
@@ -18,9 +18,7 @@
 //! use pavia_server::proto::session::ValidConfig;
 //! use pavia_server::auth::{AllowAll, Permissive};
 //! use pavia_server::service::{Services, service};
-//! use pavia_server::sessions::Registry;
 //! use pavia_server::websocket::{Config, Endpoint};
-//! use std::sync::Arc;
 //! use std::time::Duration;
 //! use tokio::net::TcpListener;
 //!
@@ -38,17 +36,10 @@
 //! }
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-//! let sessions = Registry::new();
 //! let mut services = Services::new();
 //! services.add(ChatService::new(Echo))?;
-//! let services = Arc::new(services);
-//! let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), move |transport| {
-//!   let sessions = sessions.clone();
-//!   let services = Arc::clone(&services);
-//!   async move {
-//!     pavia_server::session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
-//!   }
-//! });
+//! let config = Config::new("/rt", &ValidConfig::default());
+//! let endpoint = Endpoint::serving(config, services, Permissive, AllowAll);
 //! let app = Router::new().merge(router(endpoint));
 //! let listener = TcpListener::bind("127.0.0.1:0").await?;
 //! serve(listener, app, Duration::from_secs(10)).await?;

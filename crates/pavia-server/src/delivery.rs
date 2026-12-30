@@ -23,18 +23,21 @@ use crate::websocket;
 
 /// Sends notifications and calls and manages group membership from any task.
 ///
-/// Clone the handle into a background task or keep it in an axum handler's state.
+/// Clone [the endpoint's handle](websocket::Endpoint::context) into a background task
+/// or keep it in an axum handler's state.
 /// A session handler can borrow the same handle through
 /// [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
+/// Only the endpoint can create this handle.
+///
+/// ```compile_fail,E0624
+/// let constructor = pavia_server::methods::EndpointContext::new;
+/// ```
 #[derive(Debug, Clone)]
 pub struct EndpointContext(Arc<Delivery>);
 
 impl EndpointContext {
-  /// Builds a handle from the endpoint's [configuration](websocket::Endpoint::config) and
-  /// the same registry and [`Services`] passed to [`session::run`](crate::session::run).
-  /// Register all client methods first. The handle keeps the declarations it sees here.
   #[must_use]
-  pub fn new(registry: Registry, services: &Services, endpoint: &websocket::Config) -> Self {
+  pub(crate) fn new(registry: Registry, services: &Services, endpoint: &websocket::Config) -> Self {
     Self(Arc::new(Delivery::new(
       registry,
       Arc::clone(services.registry.client_declarations()),
@@ -44,6 +47,20 @@ impl EndpointContext {
 
   pub(crate) fn delivery(&self) -> &Delivery {
     &self.0
+  }
+
+  /// Borrows the registry to read this endpoint's sessions. Clones share the same registry.
+  /// There is no public constructor for an independent registry.
+  /// Use this handle's [`add_to_group`](Self::add_to_group), [`remove_from_group`](Self::remove_from_group)
+  /// and [`call`](Self::call) to change group membership or call a client.
+  ///
+  /// Session IDs and user IDs grant no authority. A user ID from a client argument
+  /// only selects sessions. Authorize the caller before using it with
+  /// [`Registry::user_sessions`] or passing a selected session ID to [`Registry::get`]
+  /// or [`Self::call`].
+  #[must_use]
+  pub fn sessions(&self) -> &Registry {
+    &self.0.registry
   }
 
   /// Sends a NOTIFY to the live sessions selected by `target` (§13.1). Each receives it once.
@@ -116,7 +133,7 @@ impl EndpointContext {
   /// # Errors
   ///
   /// Returns NOT_FOUND with [`nx`](CallError::nx) for an unknown or ended session,
-  /// or the other errors of [`Registry::call`].
+  /// or the errors of [`Handle::call`](crate::sessions::Handle::call).
   pub async fn call(
     &self,
     id: &SessionId,

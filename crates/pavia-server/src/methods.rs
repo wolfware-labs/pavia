@@ -445,7 +445,7 @@ pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes
 pub enum HandlerError<D = NoDetail> {
   /// A deliberate error. A call gets the status as its answer. For a notification, the server only logs it.
   Status(StatusError<D>),
-  /// An unexpected error, such as an I/O failure, that [`crate::session::run`] logs.
+  /// An unexpected error, such as an I/O failure, that the session logs.
   /// A call gets an INTERNAL answer. A notification gets no answer.
   Unexpected(Box<dyn Error + Send + Sync>),
   /// The call takes no more items: it was cancelled or has ended, or its session has, which is

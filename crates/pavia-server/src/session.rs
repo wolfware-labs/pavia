@@ -1,11 +1,4 @@
 //! The task that drives one [`pavia_proto::session::Session`] over a WebSocket [`Transport`].
-//!
-//! [`run`] feeds every received message, transport event, [`Command`] sent through the session's
-//! [`Handle`] and answer of a method handler into the session and carries out its outputs in
-//! order: a CLOSE frame is flushed before the transport closes (§7.7). It returns the session's
-//! [`Ending`], so each session reports its end exactly once (§13.4), and leaves the connection
-//! to [`Transport::linger`] on a task of its own, so the peer reads the close before the
-//! connection drops.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -87,156 +80,36 @@ impl Drop for PendingRequest {
   }
 }
 
-/// Runs a server session on `transport` until it ends.
-///
-/// The session joins `registry` once its WELCOME is written and leaves when it ends, before
-/// the final writes (§13.4). The application reaches it through [`Registry::get`] in between.
-/// Before WELCOME nothing can reach it (§14), and a session whose WELCOME cannot be written never
-/// joins.
-///
-/// Each CALL from the client runs the server method of that name from `services` on a task of its
-/// own, so a slow handler holds up no other call, and its value goes back as RESULT (§8.2, §8.4).
-/// A unary client call's deadline runs from receipt (§8.6). The server applies
-/// [`SessionConfig::default_deadline`] and [`SessionConfig::max_deadline`]. At expiry the
-/// server aborts the handler task and answers DEADLINE_EXCEEDED once the future has been
-/// dropped. A CANCEL before the answer takes precedence (§8.5). A handler must yield for
-/// the abort to take effect. Work it spawned or moved to a blocking task keeps running
-/// unless the handler ties that work to the call.
-///
-/// Before the handler runs, the callee checks of §8.2 run in order and the first that fails
-/// answers ERROR with `nx`: more than `max_calls` calls open (RESOURCE_EXHAUSTED, checked by the
-/// session), an unknown method (UNIMPLEMENTED), a NOTIFY method or a shape other than the method's
-/// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
-/// configured `max_depth` and `max_decoded`, a wrong argument count or, with capability `idempotency`, a
-/// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
-/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
-/// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
-/// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
-/// the shape check. A client-stream handler reads the caller's items in order.
-/// Each read asks the session for the next item. The session takes that item out of
-/// the call's queue and grants the caller's credit back
-/// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
-/// The item is decoded on the handler's task in the session codec within the configured
-/// `max_depth` and `max_decoded`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
-/// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
-/// ITEM that fails to decode or exceeds a conversion limit answers INVALID_ARGUMENT without
-/// a log entry. Other Rust conversion failures are logged and answer INTERNAL. Either failure
-/// stops the handler and decides the answer without `nx` even if the handler ignores the error
-/// (§8.10). Handler panics, including panics on drop, are logged independently. Cancellation
-/// and deadline expiry take precedence. A server-stream handler sends items to the session.
-/// The session sends each ITEM in order or refuses it to the
-/// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
-/// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
-/// ERROR as a unary handler's error would (§8.3). An item the client's credit on the call does not
-/// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
-/// (§6.4); nothing times the wait out until a deadline bounds the call (#91), so a handler
-/// should not hold pooled resources while sending an item. A waiting item whose call is cancelled
-/// or answered, or whose `send` was already dropped when the credit covers it, is never sent; a
-/// `send` dropped while that credit arrives may still have its item sent. A handler's
-/// [`StatusError`](crate::methods::StatusError) is answered as
-/// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
-/// detail is dropped and logged, and ERROR carries an empty data section (§8.4).
-///
-/// An unexpected handler error, an application panic or an encoding failure (§12.3) produces
-/// an INTERNAL answer. The client gets the configured generic message. In development
-/// mode it gets the error's own text or the panic text, cut at a
-/// character boundary within [`SessionConfig::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4, §14).
-/// A non-text panic payload reads as `the panic payload is not text`.
-///
-/// In both modes the log joins an error and its sources with `: `, then cuts and escapes
-/// that text or the panic text using the same byte limit. For each method and failure kind
-/// (authorizer panic, handler panic, unexpected error, encoding failure or server panic),
-/// the session logs five failures and one final notice. It counts calls and notifications
-/// separately. Each call still gets its answer.
-///
-/// A bidirectional handler uses both streams. It takes the caller's items and sends its
-/// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
-/// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
-/// CANCEL (§6.3). The caller's items the handler did not take, those queued at that END and those
-/// arriving later, are discarded and their credit granted back, so a caller that is still sending
-/// is never stalled: at most three CREDITs for those queued at the END, which go out before it, and
-/// at most three for each later message, never more than one per ITEM. A caller that sends one
-/// ITEM per message gets one CREDIT per message. Items behind an empty ITEM, which the session
-/// drops, are granted back the same way. An error ends the call with ERROR at once, frees its slot
-/// and its queue, and the caller's items and END still in flight are ignored. A handler that
-/// dropped its input stream while it runs takes nothing more, and the caller stalls at its starting
-/// credit until the handler returns (§6.4). An item that does not decode answers
-/// ERROR INVALID_ARGUMENT after the items the handler already sent, and a CANCEL before the
-/// handler's END answers CANCELLED.
-/// A handler can notify the client through its
-/// [`HandlerContext`] while it runs: each NOTIFY goes out on the control stream in the order the
-/// handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
-/// application calls a method of the client through the session's [`Handle`], or a handler through
-/// its context: the call goes out on the next odd stream and waits for the client's answer, and a
-/// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
-/// to a client method `services` does not declare as a method of that kind, or with another number
-/// of arguments than its declared params, is refused before anything is sent: the call fails with
-/// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
-/// notification or a wrong count, as a callee answers them (§8.2), and UNIMPLEMENTED for a method
-/// declared with a streaming shape, since server calls go out unary; the notification is dropped
-/// with a warning with the session ID, the method and the reason. That holds for a
-/// [`Command::Notify`] sent through the [`Handle`] too, and for one whose data is not an array in
-/// the session codec within the client's limits.
-/// When the session decides to end, it aborts its running handlers, releases queued items and
-/// refuses new commands through its [`Handle`] before it writes its final frames.
-/// A CANCEL from the client on a call not answered yet drops that call's handler, and once it is
-/// dropped the call is answered ERROR CANCELLED in place of whatever the handler returned; a
-/// failure it had already hit is still logged (§8.5).
-/// A NOTIFY on the control stream runs its `notify` method and is never answered: an unknown
-/// method, a `call` method, arguments that do not fit, a refusal by the authorizer or a failing
-/// handler is logged with the session ID and the method and dropped. Notification handlers run one
-/// at a time, in delivery order, each after the previous one has completed (§9.1, §9.2).
-///
-/// When the session's configuration names a contract fingerprint and the client's HELLO carries
-/// another one, or none, the session goes on and the mismatch is logged as a warning with the
-/// session ID and both fingerprints in hex (§7.2).
-///
-/// `authenticator` runs once, after HELLO (§7.5). The transport keeps being read while it runs,
-/// so a CLOSE, a transport loss or the handshake deadline still ends the session. When it
-/// accepts, the session gets a new ID and sends WELCOME; if the operating system cannot supply
-/// the ID's randomness, the session closes with INTERNAL instead.
-/// An authenticator panic is logged and closes the session with INTERNAL before registration.
-/// If the authenticator panics as the session ends, the session logs the panic and keeps
-/// its original close reason. The application remains responsible for shared state, including
-/// state in the authenticator and authorizer.
-///
-/// The session takes the request context from the transport and releases it when authentication
-/// ends, before WELCOME or REJECT. A panic while dropping the context is logged as
-/// `request context drop panicked`, unless an authenticator panic is already being handled; then
-/// only the authenticator's panic is logged. The session closes with INTERNAL when the drop
-/// follows an authenticator that returned, whatever it answered, or that panicked while running.
-/// In every other ending the session ends as it would have without the drop panic: with
-/// HANDSHAKE_TIMEOUT at the handshake deadline, with the close code of a bad HELLO, or with no
-/// close frame when the connection is lost.
-///
-/// When a deadline has passed and a whole message is already readable, the message goes in
-/// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
-/// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
-/// mirrored. Past the handshake deadline the session still closes with HANDSHAKE_TIMEOUT
-/// (§7.1). The handshake deadline also bounds the write of WELCOME. A stalled WELCOME never
-/// registers the session. If the socket drains during the closing writes, the peer can still
-/// receive the buffered WELCOME followed by CLOSE HANDSHAKE_TIMEOUT.
-///
-/// After WELCOME, each write gets its own slow-consumer grace period, including the PONG
-/// owed for a WebSocket PING (§4.3, §13.5). A stalled write ends the session with SLOW_CONSUMER.
-/// A batch of writes can delay the idle check by one grace period per write. A sender that
-/// waits one grace period for command or call queue space requests a SLOW_CONSUMER close.
-/// The final frames and WebSocket close then share one second.
-///
-/// At or past a call deadline the session applies the input before expiring calls,
-/// so an answer the input brings still goes out.
-///
-/// The session is built from the configuration of the transport's endpoint
-/// ([`Config::session`](crate::websocket::Config::session)), so its limits and the transport's
-/// message cap come from one value. The handshake timer starts at [`Transport::accepted`], before
-/// the upgrade. The clock is tokio's, so a test that pauses time drives the session's timers too.
-pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
-  mut transport: Transport,
+/// Creates an isolated registry for a session test or benchmark.
+pub fn session_registry() -> Registry {
+  Registry::new()
+}
+
+/// Builds a handle for sessions driven directly by [`run_session`].
+pub fn endpoint_context(registry: Registry, services: &Services, config: &crate::websocket::Config) -> EndpointContext {
+  EndpointContext::new(registry, services, config)
+}
+
+/// Runs one session as described by [`Endpoint::serving`](crate::websocket::Endpoint::serving).
+pub async fn run_session<A: Authenticator, Z: Authorizer + 'static>(
+  transport: Transport,
   registry: &Registry,
   services: &Services,
   authenticator: &A,
   authorizer: &Arc<Z>,
 ) -> Ending {
+  let endpoint = EndpointContext::new(registry.clone(), services, transport.config());
+  run_with_context(transport, &endpoint, services, authenticator, authorizer).await
+}
+
+pub(crate) async fn run_with_context<A: Authenticator, Z: Authorizer + 'static>(
+  mut transport: Transport,
+  endpoint: &EndpointContext,
+  services: &Services,
+  authenticator: &A,
+  authorizer: &Arc<Z>,
+) -> Ending {
+  let registry = &endpoint.delivery().registry;
   let grace = transport.session().slow_consumer_grace();
   let (handle, mut inbox) = Handle::channel(grace);
   let (items, item_inbox) = mpsc::channel(sessions::QUEUE);
@@ -261,7 +134,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    endpoint: EndpointContext::new(registry.clone(), services, transport.config()),
+    endpoint: endpoint.clone(),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),

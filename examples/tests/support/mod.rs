@@ -2,18 +2,14 @@ use std::fs;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use pavia_examples::{EndpointParts, Page, serve};
+use pavia_examples::{Page, serve};
 use pavia_server::service::Services;
-use pavia_server::websocket::Transport;
+use pavia_server::websocket::{Endpoint, Serving};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-pub(super) async fn listen<H, F>(name: &str, endpoint: EndpointParts<H>) -> SocketAddr
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+pub(super) async fn listen(name: &str, endpoint: Endpoint<Serving>) -> SocketAddr {
   let dir = tempfile::tempdir().unwrap();
   fs::write(dir.path().join("index.html"), name).unwrap();
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -22,11 +18,7 @@ where
   address
 }
 
-pub(super) async fn assert_contract<H, F>(name: &str, endpoint: EndpointParts<H>, methods: &Services)
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+pub(super) async fn assert_contract(name: &str, endpoint: Endpoint<Serving>, methods: &Services) {
   let address = listen(name, endpoint).await;
   let response = timeout(Duration::from_secs(5), async {
     let mut socket = TcpStream::connect(address).await.unwrap();

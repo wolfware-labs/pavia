@@ -33,6 +33,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::body::{Body, Frame, SizeHint};
@@ -57,8 +58,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsClos
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-use crate::auth::{RequestContext, headers_fit};
+use crate::auth::{Authenticator, Authorizer, RequestContext, headers_fit};
+use crate::methods::EndpointContext;
 use crate::origin::AllowedOrigins;
+use crate::service::Services;
+use crate::sessions::{DEFAULT_MAX_GROUPS, Registry};
 
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
@@ -109,9 +113,8 @@ pub enum PublishError {
 /// Contract publication is off by default. With [`Config::with_manifest`], anyone who can
 /// reach the endpoint can read the manifest and its documentation.
 ///
-/// It carries the session configuration every transport hands to
-/// [`session::run`](crate::session::run), so the transport's message cap and the session's limits
-/// come from one [`ValidConfig`]. That configuration is set only by [`Config::new`]:
+/// [`Endpoint::serving`] uses one [`ValidConfig`] for the transport's message cap
+/// and the session's limits. Only [`Config::new`] sets that configuration.
 ///
 /// ```compile_fail,E0616
 /// use pavia_proto::session::ValidConfig;
@@ -133,6 +136,9 @@ pub struct Config {
   /// handshake deadline still counts from accept ([`Transport::accepted`]), so time spent here
   /// comes out of it; keep this at or below the handshake timeout.
   pub header_read_timeout: Duration,
+  /// Maximum distinct groups per session on an [endpoint](Endpoint::serving).
+  /// Defaults to [`DEFAULT_MAX_GROUPS`]. Zero disables group joins.
+  pub max_groups: usize,
   /// The configuration of the sessions on this endpoint, read with [`Config::session`].
   session: ValidConfig,
   /// The contract published by [`Config::with_manifest`].
@@ -148,6 +154,7 @@ impl Config {
     Self {
       path: path.into(),
       header_read_timeout: Duration::from_secs(10),
+      max_groups: DEFAULT_MAX_GROUPS,
       session: session.clone(),
       published: None,
       origins: AllowedOrigins::default(),
@@ -221,10 +228,101 @@ impl Config {
   }
 }
 
-/// A WebSocket endpoint: answers HTTP/1.1 requests on its path and hands every accepted
-/// transport to `handler` on a task of its own. [`session::run`](crate::session::run) ends each
-/// transport with [`Transport::linger`]; a handler that does not call `run` should end each
-/// transport with it too.
+mod sealed {
+  pub trait Sealed {}
+}
+
+impl sealed::Sealed for Serving {}
+
+impl<H, F> sealed::Sealed for H
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+}
+
+/// Handles an accepted transport.
+///
+/// [`Endpoint::serving`] builds a [`Serving`] handler that implements this trait.
+/// Closures of the form `Fn(Transport) -> impl Future<Output = ()>` also implement it
+/// when they meet the bounds of [`Endpoint::new`]. Other crates cannot implement it directly.
+///
+/// ```compile_fail,E0277
+/// use pavia_server::websocket::{Accept, Transport};
+/// use std::future::{Future, ready};
+///
+/// #[derive(Clone)]
+/// struct Custom;
+///
+/// impl Accept for Custom {
+///     fn accept(&self, _: Transport) -> impl Future<Output = ()> + Send + 'static {
+///         ready(())
+///     }
+/// }
+/// ```
+pub trait Accept: sealed::Sealed + Clone + Send + Sync + 'static {
+  /// Runs one connection until it ends.
+  fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static;
+}
+
+impl<H, F> Accept for H
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static {
+    self(transport)
+  }
+}
+
+/// The session handler that [`Endpoint::serving`] builds.
+#[derive(Clone)]
+pub struct Serving {
+  context: EndpointContext,
+  start: Arc<dyn Fn(Transport, EndpointContext) -> BoxFuture<'static, ()> + Send + Sync>,
+}
+
+impl fmt::Debug for Serving {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Serving")
+      .field("context", &self.context)
+      .finish_non_exhaustive()
+  }
+}
+
+impl Accept for Serving {
+  fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static {
+    (self.start)(transport, self.context.clone())
+  }
+}
+
+/// A WebSocket endpoint that hands each accepted transport to its own task.
+///
+/// [`Endpoint::serving`] creates a separate session registry per endpoint.
+/// Clones of an endpoint share that registry. Custom transport handlers built
+/// with [`Endpoint::new`] should finish with [`Transport::linger`].
+///
+/// The endpoint runs each session internally.
+///
+/// ```compile_fail,E0603
+/// use pavia_server::session::run_session;
+/// ```
+///
+/// A closure can still handle a transport directly.
+///
+/// ```
+/// use pavia_server::websocket::{Accept, Config, Endpoint};
+/// use pavia_server::proto::session::ValidConfig;
+///
+/// fn store<H: Accept>(endpoint: Endpoint<H>) -> Endpoint<H> {
+///   endpoint.clone()
+/// }
+///
+/// let config = Config::new("/rt", &ValidConfig::default());
+/// let _endpoint = store(Endpoint::new(config, |transport| async move {
+///   transport.linger().await;
+/// }));
+/// ```
 #[derive(Debug)]
 pub struct Endpoint<H> {
   config: Arc<Config>,
@@ -240,20 +338,211 @@ impl<H: Clone> Clone for Endpoint<H> {
   }
 }
 
-impl<H, F> Endpoint<H>
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+impl Endpoint<Serving> {
+  /// Serves the complete set of methods with a fresh session registry.
+  /// Each accepted connection uses the same services and authentication policies.
+  ///
+  /// The session driver feeds each message, transport event, command sent through the session's
+  /// [`Handle`](crate::sessions::Handle) and handler answer into the session. It flushes CLOSE before closing the transport
+  /// (§7.7). Each session reports its [`Ending`](pavia_proto::session::Ending) to the driver once
+  /// (§13.4). A separate task runs [`Transport::linger`] so the peer can read the close before
+  /// the connection drops.
+  ///
+  /// The session joins the endpoint's registry once its WELCOME is written and leaves when it ends, before
+  /// the final writes (§13.4). In between, call [`Registry::get`] on the registry
+  /// borrowed through [`EndpointContext::sessions`].
+  /// Before WELCOME nothing can reach it (§14), and a session whose WELCOME cannot be written never
+  /// joins.
+  ///
+  /// Each CALL from the client runs the server method of that name from `services` on a task of its
+  /// own, so a slow handler holds up no other call, and its value goes back as RESULT (§8.2, §8.4).
+  /// A unary client call's deadline runs from receipt (§8.6). The server applies
+  /// [`pavia_proto::session::Config::default_deadline`] and [`pavia_proto::session::Config::max_deadline`]. At expiry the
+  /// server aborts the handler task and answers DEADLINE_EXCEEDED once the future has been
+  /// dropped. A CANCEL before the answer takes precedence (§8.5). A handler must yield for
+  /// the abort to take effect. Work it spawned or moved to a blocking task keeps running
+  /// unless the handler ties that work to the call.
+  ///
+  /// Before the handler runs, the callee checks of §8.2 run in order and the first that fails
+  /// answers ERROR with `nx`. The checks cover more than `max_calls` calls open (RESOURCE_EXHAUSTED, checked by the
+  /// session), an unknown method (UNIMPLEMENTED), a NOTIFY method or a shape other than the method's
+  /// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
+  /// configured `max_depth` and `max_decoded`, a wrong argument count or, with capability `idempotency`, a
+  /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
+  /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
+  /// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
+  /// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
+  /// the shape check. A client-stream handler reads the caller's items in order.
+  /// Each read asks the session for the next item. The session takes that item out of
+  /// the call's queue and grants the caller's credit back
+  /// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
+  /// The item is decoded on the handler's task in the session codec within the configured
+  /// `max_depth` and `max_decoded`. The handler's return answers the call, early or not. An early RESULT or ERROR frees
+  /// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
+  /// ITEM that fails to decode or exceeds a conversion limit answers INVALID_ARGUMENT without
+  /// a log entry. Other Rust conversion failures are logged and answer INTERNAL. Either failure
+  /// stops the handler and decides the answer without `nx` even if the handler ignores the error
+  /// (§8.10). Handler panics, including panics on drop, are logged independently. Cancellation
+  /// and deadline expiry take precedence. A server-stream handler sends items to the session.
+  /// The session sends each ITEM in order or refuses it to the
+  /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
+  /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
+  /// ERROR as a unary handler's error would (§8.3). An item the client's credit on the call does not
+  /// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
+  /// (§6.4). Nothing times the wait out until a deadline bounds the call (#91), so a handler
+  /// should not hold pooled resources while sending an item. A waiting item whose call is canceled
+  /// or answered, or whose `send` was already dropped when the credit covers it, is never sent. A
+  /// `send` dropped while that credit arrives may still have its item sent. A handler's
+  /// [`StatusError`](crate::methods::StatusError) is answered as
+  /// given, with its `meta`, and with its detail when the method declares an error type. Otherwise the
+  /// detail is dropped and logged, and ERROR carries an empty data section (§8.4).
+  ///
+  /// An unexpected handler error, an application panic or an encoding failure (§12.3) produces
+  /// an INTERNAL answer. The client gets the configured generic message. In development
+  /// mode it gets the error's own text or the panic text, cut at a
+  /// character boundary within [`pavia_proto::session::Config::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4, §14).
+  /// A non-text panic payload reads as `the panic payload is not text`.
+  ///
+  /// In both modes the log joins an error and its sources with `: `, then cuts and escapes
+  /// that text or the panic text using the same byte limit. For each method and failure kind
+  /// (authorizer panic, handler panic, unexpected error, encoding failure or server panic),
+  /// the session logs five failures and one final notice. It counts calls and notifications
+  /// separately. Each call still gets its answer.
+  ///
+  /// A bidirectional handler uses both streams. It takes the caller's items and sends its
+  /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
+  /// the response half. The call stays open, holding its `max_calls` slot, until the caller's END or
+  /// CANCEL (§6.3). The caller's items the handler did not take, those queued at that END and those
+  /// arriving later, are discarded and their credit granted back, so a caller that is still sending
+  /// is never stalled. The session sends at most three CREDITs before END for items queued then and
+  /// at most three for each later message, never more than one per ITEM. A caller that sends one
+  /// ITEM per message gets one CREDIT per message. Items behind an empty ITEM, which the session
+  /// drops, are granted back the same way. An error ends the call with ERROR at once, frees its slot
+  /// and its queue, and the caller's items and END still in flight are ignored. A handler that
+  /// dropped its input stream while it runs takes nothing more, and the caller stalls at its starting
+  /// credit until the handler returns (§6.4). An item that does not decode answers
+  /// ERROR INVALID_ARGUMENT after the items the handler already sent, and a CANCEL before the
+  /// handler's END answers CANCELLED.
+  /// A handler can notify the client through its
+  /// [`HandlerContext`](crate::methods::HandlerContext) while it runs. Each NOTIFY goes out on the control
+  /// stream in the order the handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
+  /// application calls a method of the client through the session's [`Handle`](crate::sessions::Handle), or a handler through
+  /// its context. The call goes out on the next odd stream and waits for the client's answer, and a
+  /// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
+  /// to a client method `services` does not declare as a method of that kind, or with another number
+  /// of arguments than its declared params, is refused before anything is sent. The call fails with
+  /// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
+  /// notification or a wrong count, as a callee answers them (§8.2), and UNIMPLEMENTED for a method
+  /// declared with a streaming shape, since server calls go out unary. The notification is dropped
+  /// with a warning with the session ID, the method and the reason. That holds for a
+  /// [`Command::Notify`](pavia_proto::session::Command::Notify) sent through the [`Handle`](crate::sessions::Handle) too,
+  /// and for one whose data is not an array in the session codec within the client's limits.
+  /// When the session decides to end, it aborts its running handlers, releases queued items and
+  /// refuses new commands through its [`Handle`](crate::sessions::Handle) before it writes its final frames.
+  /// A CANCEL from the client on a call not answered yet drops that call's handler, and once it is
+  /// dropped the call is answered ERROR CANCELLED in place of whatever the handler returned. A
+  /// failure it had already hit is still logged (§8.5).
+  /// A NOTIFY on the control stream runs its `notify` method and is never answered. An unknown
+  /// method, a `call` method, arguments that do not fit, a refusal by the authorizer or a failing
+  /// handler is logged with the session ID and the method and dropped. Notification handlers run one
+  /// at a time, in delivery order, each after the previous one has completed (§9.1, §9.2).
+  ///
+  /// When the session's configuration names a contract fingerprint and the client's HELLO carries
+  /// another one, or none, the session goes on and the mismatch is logged as a warning with the
+  /// session ID and both fingerprints in hex (§7.2).
+  ///
+  /// `authenticator` runs once, after HELLO (§7.5). The transport keeps being read while it runs,
+  /// so a CLOSE, a transport loss or the handshake deadline still ends the session. When it
+  /// accepts, the session gets a new ID and sends WELCOME. If the operating system cannot supply
+  /// the ID's randomness, the session closes with INTERNAL instead.
+  /// An authenticator panic is logged and closes the session with INTERNAL before registration.
+  /// If the authenticator panics as the session ends, the session logs the panic and keeps
+  /// its original close reason. The application remains responsible for shared state, including
+  /// state in the authenticator and authorizer.
+  ///
+  /// The session takes the request context from the transport and releases it when authentication
+  /// ends, before WELCOME or REJECT. A panic while dropping the context is logged as
+  /// `request context drop panicked`, unless an authenticator panic is already being handled; then
+  /// only the authenticator's panic is logged. The session closes with INTERNAL when the drop
+  /// follows an authenticator that returned, whatever it answered, or that panicked while running.
+  /// In every other ending the session ends as it would have without the drop panic: with
+  /// HANDSHAKE_TIMEOUT at the handshake deadline, with the close code of a bad HELLO, or with no
+  /// close frame when the connection is lost.
+  ///
+  /// When a deadline has passed and a whole message is already readable, the message goes in
+  /// first. A late poll of this task does not mean the peer was silent. Past the idle deadline, a waiting
+  /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
+  /// mirrored. Past the handshake deadline the session still closes with HANDSHAKE_TIMEOUT
+  /// (§7.1). The handshake deadline also bounds the write of WELCOME. A stalled WELCOME never
+  /// registers the session. If the socket drains during the closing writes, the peer can still
+  /// receive the buffered WELCOME followed by CLOSE HANDSHAKE_TIMEOUT.
+  ///
+  /// After WELCOME, each write gets its own slow-consumer grace period, including the PONG
+  /// owed for a WebSocket PING (§4.3, §13.5). A stalled write ends the session with SLOW_CONSUMER.
+  /// A batch of writes can delay the idle check by one grace period per write. A sender that
+  /// waits one grace period for command or call queue space requests a SLOW_CONSUMER close.
+  /// The final frames and WebSocket close then share one second.
+  ///
+  /// At or past a call deadline the session applies the input before expiring calls,
+  /// so an answer the input brings still goes out.
+  ///
+  /// The session is built from the configuration of the transport's endpoint
+  /// ([`Config::session`]), so its limits and the transport's
+  /// message cap come from one value. The handshake timer starts at [`Transport::accepted`], before
+  /// the upgrade. The clock is tokio's, so a test that pauses time drives the session's timers too.
+  #[must_use]
+  pub fn serving(
+    config: Config,
+    services: Services,
+    authenticator: impl Authenticator + 'static,
+    authorizer: impl Authorizer + 'static,
+  ) -> Self {
+    let registry = Registry::with_max_groups(config.max_groups);
+    let context = EndpointContext::new(registry, &services, &config);
+    let state = Arc::new((services, authenticator, Arc::new(authorizer)));
+    let start = Arc::new(move |transport, context: EndpointContext| -> BoxFuture<'static, ()> {
+      let state = Arc::clone(&state);
+      Box::pin(async move {
+        let (services, authenticator, authorizer) = &*state;
+        crate::session::run_with_context(transport, &context, services, authenticator, authorizer).await;
+      })
+    });
+    Self::with_handler(config, Serving { context, start })
+  }
+
+  /// Borrows this endpoint's handle. Clone it for work outside a session.
+  #[must_use]
+  pub fn context(&self) -> &EndpointContext {
+    &self.handler.context
+  }
+}
+
+impl<H: Accept> Endpoint<H> {
   /// An endpoint for `config` that runs `handler` once per accepted transport.
-  pub fn new(config: Config, handler: H) -> Self {
+  pub fn new<F>(config: Config, handler: H) -> Self
+  where
+    H: Fn(Transport) -> F,
+    F: Future<Output = ()> + Send + 'static,
+  {
+    Self::with_handler(config, handler)
+  }
+
+  fn with_handler(config: Config, handler: H) -> Self {
     Self {
       config: Arc::new(config),
       handler,
     }
   }
 
-  /// The configuration this endpoint was built with.
+  /// Sets the [browser origin policy](Config::with_origins) for this endpoint.
+  /// Existing clones keep their policy. This leaves the handler and its state unchanged.
+  #[must_use]
+  pub fn with_origins(mut self, origins: AllowedOrigins) -> Self {
+    Arc::make_mut(&mut self.config).origins = origins;
+    self
+  }
+
+  /// The current endpoint configuration.
   pub fn config(&self) -> &Config {
     &self.config
   }
@@ -377,7 +666,7 @@ where
     mut request: Request<B>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
+  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H>> {
     let handover = request.extensions_mut().remove::<Handover>();
     if let Some(handover) = &handover {
       handover.pending(self.config.session().slow_consumer_grace());
@@ -426,14 +715,15 @@ where
           handover.upgraded();
         }
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
-        handler(Transport {
-          socket,
-          pong_owed: false,
-          accepted,
-          context: Some(context),
-          config,
-        })
-        .await;
+        handler
+          .accept(Transport {
+            socket,
+            pong_owed: false,
+            accepted,
+            context: Some(context),
+            config,
+          })
+          .await;
       }
     });
     switching_protocols(&accept)
@@ -894,7 +1184,7 @@ impl Transport {
   ///
   /// This call sets no deadline, even when it flushes an owed PONG. A timeout around
   /// [`recv`](Self::recv) cannot distinguish a stalled PONG flush from a quiet peer.
-  /// [`session::run`](crate::session::run) limits each live write after WELCOME to one
+  /// [`Endpoint::serving`] limits each live write after WELCOME to one
   /// slow-consumer grace period (§13.5). A handler driving the transport directly must
   /// decide when to end the wait under its own idle policy.
   ///
@@ -961,7 +1251,7 @@ impl Transport {
 
   /// Sends one binary message, built by the session with the `WsFrame` envelope applied.
   ///
-  /// This call sets no deadline. [`session::run`](crate::session::run) uses the handshake
+  /// This call sets no deadline. [`Endpoint::serving`] uses the handshake
   /// deadline through WELCOME and limits each subsequent live write to one slow-consumer
   /// grace period (§13.5). A handler driving the transport directly must bound this call
   /// itself, for example with [`tokio::time::timeout`] and the configured grace period.

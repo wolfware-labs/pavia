@@ -4,6 +4,7 @@ import { join, relative, resolve } from "node:path";
 
 const [, , mode, work, target, output, nightly] = process.argv;
 const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
+const sealedPublic = new Map([["pavia-server", [["websocket", "Accept", "sealed::Sealed"]]]]);
 const sealedHub = new Map([
   ["pavia-contract", ["FieldTable", "VariantTable"]],
   ["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]],
@@ -239,11 +240,26 @@ function compilerItems(items, index, paths) {
   return generated;
 }
 
-function* sealedTraits(crate, top, index, exports) {
+function* sealedTraits(crate, top, index, paths, exports) {
   const ids = new Map();
   for (const name of sealed.get(crate) ?? []) {
     const item = top.find((i) => (i.inner.use?.name ?? i.name) === name);
     ids.set(name, item?.inner.use?.id ?? item?.id);
+  }
+  for (const [module, name, bound] of sealedPublic.get(crate) ?? []) {
+    const parent = top.find((item) => item.name === module && item.inner.module);
+    const item = parent?.inner.module.items.map((id) => index[id]).find((i) => i.name === name && i.inner.trait);
+    const visible = parent?.visibility === "public" && !isHidden(parent) &&
+      item?.visibility === "public" && !isHidden(item) && item.crate_id === 0;
+    const trait = visible ? item.inner.trait : undefined;
+    const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === bound)?.trait_bound.trait.id;
+    const expected = [crate.replaceAll("-", "_"), module, bound].join("::");
+    yield {
+      name: module + "::" + name,
+      id: item?.id,
+      trait,
+      seal: paths[seal]?.path.join("::") === expected ? seal : undefined,
+    };
   }
   if (exports) {
     for (const name of sealedHub.get(crate) ?? []) ids.set(name, exports.get(name));
@@ -294,7 +310,7 @@ function reachableItems(index, root, skip) {
 function publicPaths(crate, { index, root, paths }) {
   const reachable = reachableItems(index, root);
   const top = index[root].inner.module.items.map((id) => index[id]);
-  const seals = new Set(Array.from(sealedTraits(crate, top, index), ({ seal }) => seal));
+  const seals = new Set(Array.from(sealedTraits(crate, top, index, paths), ({ seal }) => seal));
   const publicItems = new Set(reachable);
   for (const itemId of publicItems) {
     const item = index[itemId];
@@ -340,7 +356,7 @@ function hiddenItems(crate, { index, root, paths }, { used, defined, expanded })
   const visible = reachableItems(index, root, hub?.id);
   const exported = new Set(exports.values());
   const hubTraits = new Set();
-  for (const { name, id, trait, seal } of sealedTraits(crate, top, index, exports)) {
+  for (const { name, id, trait, seal } of sealedTraits(crate, top, index, paths, exports)) {
     const exposed = items.some(({ inner }) => inner.module?.items.includes(seal) || inner.use?.id === seal);
     requireRule(index[seal]?.crate_id === 0 && index[seal].inner.trait && !exposed,
       crate + ": expected sealed trait " + name);

@@ -1,7 +1,7 @@
 //! Authentication (§7.5): the hook that turns HELLO `auth` and the upgrade request into a
 //! principal before WELCOME.
 //!
-//! The application implements [`Authenticator`]. [`session::run`](crate::session::run) calls it
+//! The application implements [`Authenticator`]. The [endpoint](crate::websocket::Endpoint::serving) calls it
 //! once per session, after HELLO is validated, while the handshake timer keeps running (§7.1). A
 //! refusal is answered with REJECT UNAUTHENTICATED or FORBIDDEN and the transport closes.
 //!
@@ -129,7 +129,10 @@ impl Principal {
   }
 
   /// The user ID set by [`Self::for_user`], or `None` for an anonymous principal (§13.3).
-  /// After WELCOME, [`Registry::user_sessions`](crate::sessions::Registry::user_sessions) can look it up.
+  /// After WELCOME, look up the user's sessions with [`Registry::user_sessions`](crate::sessions::Registry::user_sessions)
+  /// on [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions). Get the context from
+  /// [`Endpoint::context`](crate::websocket::Endpoint::context) or
+  /// [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
   #[must_use]
   pub fn user(&self) -> Option<&str> {
     self.user.as_deref()

@@ -24,15 +24,11 @@ cargo add tokio --features rt-multi-thread,macros,net
 This example serves `greeting/hello` at `ws://127.0.0.1:8080/rt` and declares the client notification `greeting/notice`.
 
 ```rust
-use std::sync::Arc;
-
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::origin::AllowedOrigins;
 use pavia_server::service::{Services, client, service};
 use pavia_server::proto::session::Config as SessionConfig;
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Config, Endpoint};
 use tokio::net::TcpListener;
 
 #[service(rename = "greeting")]
@@ -61,18 +57,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   let mut services = Services::new();
   let greeter = Greeter { prefix: "Hello".into() };
   services.add(GreetingService::new(greeter))?.add(EventsClient)?;
-  let services = Arc::new(services);
-  let sessions = Arc::new(Registry::new());
   let config = SessionConfig::default().validate()?;
   let origins = AllowedOrigins::new(["http://localhost:5173"])?;
   let config = Config::new("/rt", &config).with_origins(origins);
-  let endpoint = Endpoint::new(config, move |transport: Transport| {
-    let services = Arc::clone(&services);
-    let sessions = Arc::clone(&sessions);
-    async move {
-      session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
+  let endpoint = Endpoint::serving(config, services, Permissive, AllowAll);
   let listener = TcpListener::bind("127.0.0.1:8080").await?;
   endpoint.serve(listener).await?;
   Ok(())
@@ -80,6 +68,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Each call borrows the same `Greeter` through `&self`. Use `GreetingService::from(shared)` if you already have an `Arc<Greeter>`. A client declaration describes a method the peer implements. It adds no server handler.
+
+Finish registration before calling `Endpoint::serving`. It takes ownership of the services and builds a fresh session registry with all the client declarations. Clone `endpoint.context()` to send from a background task. Inside a handler, borrow the same handle through `HandlerContext::endpoint()`.
+
+The [axum guide](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-axum/README.md#share-application-state) shows how to share state with HTTP routes. The adapter's `router` accepts `H: websocket::Accept`. Existing `Endpoint::new` closures implement that trait automatically.
 
 Method documentation stays private unless you add `#[pavia(docs)]` to a method or its trait. The trait setting publishes every method's literal docs in the manifest. Anyone who can reach a published manifest can read them.
 
@@ -93,7 +85,7 @@ If a closure passed to `catch_unwind` captures `&RequestContext`, check that a p
 
 - `context.header("x-request-id")` returns the first value as bytes. Header names ignore case.
 - `context.cookie("sid")` returns the first matching cookie across all `Cookie` fields. It skips an entire field if `HeaderValue::to_str` fails. A sibling subdomain's cookie can appear first. Validate the session and configure [browser origins](#browser-origins) when you use cookies.
-- `context.extension::<RequestId>()` borrows a value that the HTTP host or middleware inserted. The host must bound the size of each extension, including any copies of request data. A cloned request `HeaderValue`, `Uri` or `HeaderMap` can keep the entire HTTP read buffer alive until authentication ends. A host that enables hyper's `preserve_header_case` keeps the buffer the same way. If you need data from the request, insert an owned value derived from it. A destructor that panics can prevent other extensions from being dropped. The server withholds the panic text of an extension destructor from its log, but Rust's default panic hook still prints it to stderr unless the application installs its own hook. Whether the server logs the drop panic and which close code the session ends with depend on when the drop happens. The rustdoc of `pavia_server::session::run` lists each case. The server does log the panic message of your own authenticator, so keep credentials out of it.
+- `context.extension::<RequestId>()` borrows a value that the HTTP host or middleware inserted. The host must bound the size of each extension, including any copies of request data. A cloned request `HeaderValue`, `Uri` or `HeaderMap` can keep the entire HTTP read buffer alive until authentication ends. A host that enables hyper's `preserve_header_case` keeps the buffer the same way. If you need data from the request, insert an owned value derived from it. A destructor that panics can prevent other extensions from being dropped. The server withholds the panic text of an extension destructor from its log, but Rust's default panic hook still prints it to stderr unless the application installs its own hook. Whether the server logs the drop panic and which close code the session ends with depend on when the drop happens. The rustdoc for `pavia_server::websocket::Endpoint::serving` lists each case. The server does log the panic message of your own authenticator, so keep credentials out of it.
 - `context.peer()` returns the socket address the driver supplied, if available. Behind a proxy this can be the proxy's address. Never trust a client-supplied forwarding header.
 
 The context's `Debug` output includes the peer and header names. Keep credentials out of URLs, logs and tracing fields. Never log header values, cookies or extension contents.
