@@ -984,7 +984,7 @@ fn session_loopback_failed_answers(c: &mut Criterion) {
       client.reply(2).await
     });
     assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)));
-    assert_eq!(value_at(&reply.header, 7).and_then(ciborium::Value::as_text), Some(message));
+    assert_eq!(reply.message(), Some(message));
     assert_eq!(reply.data, data);
     assert_eq!(value_at(&reply.header, 45), None);
   };
@@ -1280,6 +1280,10 @@ struct Reply {
 impl Reply {
   fn status(&self) -> Option<i128> {
     integer_at(&self.header, 6)
+  }
+
+  fn message(&self) -> Option<&str> {
+    value_at(&self.header, 7)?.as_text()
   }
 }
 

@@ -3,7 +3,7 @@ use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, T
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
 use proptest::prelude::*;
 
-use super::{Problem, TypedError, cbor_order, decode, encode, scalar};
+use super::{ErrorKind, Problem, TypedError, cbor_order, decode, encode, scalar};
 
 fn primitive(primitive: Primitive) -> Type {
   Type::from(primitive)
@@ -116,32 +116,55 @@ fn decode_problem(ty: &Type, data: &[u8], codec: Codec) -> (String, Problem) {
 }
 
 #[test]
-fn classifies_each_problem_as_a_mismatch_or_a_codec_failure() {
+fn kind_preserves_each_wire_decode_failure() {
+  for failure in [
+    DecodeError::Malformed,
+    DecodeError::TrailingBytes,
+    DecodeError::TooDeep,
+    DecodeError::InvalidUtf8,
+    DecodeError::DuplicateKey,
+    DecodeError::OverBudget,
+  ] {
+    let error = TypedError::new(Problem::Decode(failure));
+    assert_eq!(error.kind(), ErrorKind::Undecodable(failure));
+  }
+}
+
+#[test]
+fn kind_sorts_each_problem_by_how_a_caller_answers_it() {
   let cases = [
-    (Problem::Decode(DecodeError::Malformed), None, Some(DecodeError::Malformed)),
     (
       Problem::Encode(EncodeError::DuplicateKey),
-      Some(EncodeError::DuplicateKey),
-      None,
+      ErrorKind::Unencodable(EncodeError::DuplicateKey),
     ),
-    (Problem::Value(ValueError::Expected("u64")), None, None),
-    (Problem::Value(ValueError::OutOfRange("u8")), None, None),
-    (Problem::Tag(1), None, None),
-    (Problem::Value(ValueError::DuplicateKey("id".into())), None, None),
-    (Problem::Value(ValueError::MissingField("id".into())), None, None),
-    (Problem::Value(ValueError::UnknownField("id".into())), None, None),
-    (Problem::Value(ValueError::UnknownVariant("Idle".into())), None, None),
-    (Problem::Value(ValueError::TupleLength { expected: 1, found: 2 }), None, None),
-    (Problem::UnknownType("Event".into()), None, None),
-    (Problem::TooDeep, Some(EncodeError::TooDeep), None),
+    (
+      Problem::Encode(EncodeError::NotJson),
+      ErrorKind::Unencodable(EncodeError::NotJson),
+    ),
+    (
+      Problem::Encode(EncodeError::ReservedSimpleValue),
+      ErrorKind::Unencodable(EncodeError::ReservedSimpleValue),
+    ),
+    (Problem::Encode(EncodeError::TooDeep), ErrorKind::TooDeep),
+    (Problem::Value(ValueError::TooDeep), ErrorKind::TooDeep),
+    (Problem::Value(ValueError::OverBudget), ErrorKind::OverBudget),
+    (Problem::Value(ValueError::Expected("u64")), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::OutOfRange("u8")), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::DuplicateKey("id".into())), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::MissingField("id".into())), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::UnknownField("id".into())), ErrorKind::Mismatch),
+    (Problem::Value(ValueError::UnknownVariant("Idle".into())), ErrorKind::Mismatch),
+    (
+      Problem::Value(ValueError::TupleLength { expected: 1, found: 2 }),
+      ErrorKind::Mismatch,
+    ),
+    (Problem::Value(ValueError::CatchAllNotEncodable), ErrorKind::Mismatch),
+    (Problem::Tag(1), ErrorKind::Mismatch),
+    (Problem::UnknownType("Event".into()), ErrorKind::Mismatch),
   ];
-  for (problem, encode, decode) in cases {
+  for (problem, expected) in cases {
     let error = TypedError::new(problem);
-    assert_eq!(
-      (error.encode_failure(), error.decode_failure()),
-      (encode, decode),
-      "{error:?}"
-    );
+    assert_eq!(error.kind(), expected, "{error:?}");
   }
 }
 
@@ -153,20 +176,25 @@ fn classifies_refusals_from_encode_and_decode() {
   let list = (0..17).fold(any.clone(), |inner, _| Type::List(Box::new(inner)));
   let nan = Value::Float(f64::NAN);
   let cases = [
-    (&unsigned, Value::Bool(true), Codec::Cbor, None),
+    (&unsigned, Value::Bool(true), Codec::Cbor, ErrorKind::Mismatch),
     (
       &primitive(Primitive::F64),
       nan.clone(),
       Codec::Json,
-      Some(EncodeError::NotJson),
+      ErrorKind::Unencodable(EncodeError::NotJson),
     ),
-    (&any, Value::Array(vec![nan]), Codec::Json, Some(EncodeError::NotJson)),
-    (&any, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep)),
-    (&list, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep)),
+    (
+      &any,
+      Value::Array(vec![nan]),
+      Codec::Json,
+      ErrorKind::Unencodable(EncodeError::NotJson),
+    ),
+    (&any, arrays(17), Codec::Cbor, ErrorKind::TooDeep),
+    (&list, arrays(17), Codec::Cbor, ErrorKind::TooDeep),
   ];
-  for (ty, value, codec, expected) in cases {
+  for (ty, value, codec, kind) in cases {
     let error = encode(ty, &types, &value, codec).unwrap_err();
-    assert_eq!((error.encode_failure(), error.decode_failure()), (expected, None), "{ty:?}");
+    assert_eq!(error.kind(), kind, "{ty:?}");
   }
 
   let limits = DataLimits::default();
@@ -177,14 +205,10 @@ fn classifies_refusals_from_encode_and_decode() {
   for (bytes, limits) in [([0x18], &limits), ([0x01], &small)] {
     let expected = data::decode(&bytes, Codec::Cbor, limits).unwrap_err();
     let error = decode(&unsigned, &types, &bytes, Codec::Cbor, limits).unwrap_err();
-    assert_eq!(
-      (error.encode_failure(), error.decode_failure()),
-      (None, Some(expected)),
-      "{bytes:?}"
-    );
+    assert_eq!(error.kind(), ErrorKind::Undecodable(expected), "{bytes:?}");
   }
   let error = decode(&unsigned, &types, &[0x61, b'x'], Codec::Cbor, &limits).unwrap_err();
-  assert_eq!((error.encode_failure(), error.decode_failure()), (None, None));
+  assert_eq!(error.kind(), ErrorKind::Mismatch);
 }
 
 #[test]
@@ -352,7 +376,7 @@ fn refuses_a_json_any_at_its_first_tag_however_many_follow() {
   for tags in [18, 100] {
     assert_eq!(
       problem_of(&any, &tagged(tags), Codec::Cbor),
-      ("$".into(), Problem::TooDeep),
+      ("$".into(), Problem::Value(ValueError::TooDeep)),
       "{tags} tags"
     );
   }
@@ -419,20 +443,20 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
     [
       ("$".into(), Problem::Encode(EncodeError::NotJson)),
       ("$[0]".into(), Problem::Encode(EncodeError::NotJson)),
-      ("$".into(), Problem::TooDeep),
-      ("$[0]".into(), Problem::TooDeep),
-      ("$".into(), Problem::TooDeep),
-      ("$".into(), Problem::TooDeep),
-      (forest_at.clone(), Problem::TooDeep),
-      (forest_at, Problem::TooDeep),
-      (links_at.clone(), Problem::TooDeep),
-      (links_at, Problem::TooDeep),
-      (by_name_at.clone(), Problem::TooDeep),
-      (by_name_at, Problem::TooDeep),
-      (arrays_at.clone(), Problem::TooDeep),
-      (arrays_at.clone(), Problem::TooDeep),
-      (arrays_at.clone(), Problem::TooDeep),
-      (arrays_at, Problem::TooDeep),
+      ("$".into(), Problem::Value(ValueError::TooDeep)),
+      ("$[0]".into(), Problem::Value(ValueError::TooDeep)),
+      ("$".into(), Problem::Value(ValueError::TooDeep)),
+      ("$".into(), Problem::Value(ValueError::TooDeep)),
+      (forest_at.clone(), Problem::Value(ValueError::TooDeep)),
+      (forest_at, Problem::Value(ValueError::TooDeep)),
+      (links_at.clone(), Problem::Value(ValueError::TooDeep)),
+      (links_at, Problem::Value(ValueError::TooDeep)),
+      (by_name_at.clone(), Problem::Value(ValueError::TooDeep)),
+      (by_name_at, Problem::Value(ValueError::TooDeep)),
+      (arrays_at.clone(), Problem::Value(ValueError::TooDeep)),
+      (arrays_at.clone(), Problem::Value(ValueError::TooDeep)),
+      (arrays_at.clone(), Problem::Value(ValueError::TooDeep)),
+      (arrays_at, Problem::Value(ValueError::TooDeep)),
     ]
   );
 }
@@ -573,8 +597,8 @@ fn ignored_fields_still_obey_parser_limits() {
       ..limits
     };
     assert_eq!(
-      decode(&ty, &types(), &data, codec, &small).unwrap_err().decode_failure(),
-      Some(DecodeError::OverBudget)
+      decode(&ty, &types(), &data, codec, &small).unwrap_err().kind(),
+      ErrorKind::Undecodable(DecodeError::OverBudget)
     );
   }
   for (codec, data) in [
@@ -629,10 +653,8 @@ fn ignored_fields_obey_the_tag_limit_at_the_depth_ceiling() {
   assert_eq!(decode(&ty, &types(), &data, Codec::Cbor, &limits), Ok(map(&[])));
   data.insert(limits.max_depth + 2, 0xc5);
   assert_eq!(
-    decode(&ty, &types(), &data, Codec::Cbor, &limits)
-      .unwrap_err()
-      .decode_failure(),
-    Some(DecodeError::TooDeep)
+    decode(&ty, &types(), &data, Codec::Cbor, &limits).unwrap_err().kind(),
+    ErrorKind::Undecodable(DecodeError::TooDeep)
   );
 }
 
@@ -935,20 +957,32 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
     );
     let error = encode(&reference("Tree"), &tree, &deeper, codec).unwrap_err();
     let at = format!("${}", ".kids[0]".repeat(8));
-    assert_eq!((error.at(), error.problem()), (at.as_str(), &Problem::TooDeep), "{codec:?}");
+    assert_eq!(
+      (error.at(), error.problem()),
+      (at.as_str(), &Problem::Value(ValueError::TooDeep)),
+      "{codec:?}"
+    );
     assert!(encode(&timestamps, &tree, &stamped, codec).is_ok(), "{codec:?}");
   }
   let tags = (0..17).fold(Value::Unsigned(0), |item, _| Value::Tag(2, Box::new(item)));
   let error = encode(&primitive(Primitive::Any), &tree, &tags, Codec::Cbor).unwrap_err();
-  assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
+  assert_eq!((error.at(), error.problem()), ("$", &Problem::Value(ValueError::TooDeep)));
   let holder = Type::Struct(Struct::new(vec![Field::new("payload", primitive(Primitive::Any))]));
   let arrays = arrays(16);
   for codec in [Codec::Cbor, Codec::Json] {
     let error = encode(&holder, &tree, &map(&[("payload", arrays.clone())]), codec).unwrap_err();
-    assert_eq!((error.at(), error.problem()), ("$.payload", &Problem::TooDeep), "{codec:?}");
+    assert_eq!(
+      (error.at(), error.problem()),
+      ("$.payload", &Problem::Value(ValueError::TooDeep)),
+      "{codec:?}"
+    );
     let alone = Value::Array(vec![arrays.clone()]);
     let error = encode(&primitive(Primitive::Any), &tree, &alone, codec).unwrap_err();
-    assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep), "{codec:?}");
+    assert_eq!(
+      (error.at(), error.problem()),
+      ("$", &Problem::Value(ValueError::TooDeep)),
+      "{codec:?}"
+    );
   }
   let chains = chains();
   for codec in [Codec::Cbor, Codec::Json] {
@@ -960,7 +994,7 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
       let at = format!("${}", step.repeat(16));
       assert_eq!(
         (error.at(), error.problem()),
-        (at.as_str(), &Problem::TooDeep),
+        (at.as_str(), &Problem::Value(ValueError::TooDeep)),
         "17 through {step} {codec:?}"
       );
     }
@@ -1215,7 +1249,7 @@ fn refuses_a_deep_value_before_walking_it() {
     (Type::List(Box::new(primitive(Primitive::Any))), "$[0]"),
   ] {
     let error = encode(&ty, &types(), &deep, Codec::Cbor).unwrap_err();
-    assert_eq!((error.at(), error.problem()), (at, &Problem::TooDeep));
+    assert_eq!((error.at(), error.problem()), (at, &Problem::Value(ValueError::TooDeep)));
   }
 }
 
@@ -1229,7 +1263,7 @@ fn reports_the_first_problem_in_walk_order() {
   let after = |item: Value| Value::Array(vec![text("x"), item]);
   let before = |item: Value| Value::Array(vec![item, text("x")]);
   let wrong_item = ("$[0]".to_owned(), Problem::Value(ValueError::Expected("u8")));
-  let too_deep = |at: &str| (at.to_owned(), Problem::TooDeep);
+  let too_deep = |at: &str| (at.to_owned(), Problem::Value(ValueError::TooDeep));
   let mut cases = Vec::new();
   for codec in [Codec::Cbor, Codec::Json] {
     let held = Value::Array(vec![arrays(15)]);
@@ -1290,7 +1324,10 @@ fn reports_the_first_problem_in_walk_order_inside_an_any() {
       Value::Array(vec![reserved.clone(), arrays(16)]),
       Problem::Encode(EncodeError::ReservedSimpleValue),
     ),
-    (Value::Array(vec![arrays(16), reserved.clone()]), Problem::TooDeep),
+    (
+      Value::Array(vec![arrays(16), reserved.clone()]),
+      Problem::Value(ValueError::TooDeep),
+    ),
     (
       Value::Array(vec![reserved.clone(), arrays(17)]),
       Problem::Encode(EncodeError::ReservedSimpleValue),

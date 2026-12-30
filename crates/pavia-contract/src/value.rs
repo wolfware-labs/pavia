@@ -168,6 +168,8 @@ pub enum Node<V> {
 }
 
 /// Why a Rust value and its normalized form could not be converted.
+///
+/// Each new variant needs a classification in `pavia_codec::TypedError::kind`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ValueError {
@@ -205,7 +207,8 @@ pub enum ValueError {
   /// The destination storage would exceed its allowance.
   #[error("converted value exceeds the storage limit")]
   OverBudget,
-  /// The conversion crossed a nesting limit.
+  /// A conversion exceeded its nesting limit or the encoding walk exceeded the depth
+  /// every receiver accepts.
   #[error("value nests deeper than the depth limit")]
   TooDeep,
 }

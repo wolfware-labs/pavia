@@ -18,7 +18,7 @@ use std::hint::black_box;
 
 use criterion::measurement::WallTime;
 use criterion::{BatchSize, BenchmarkGroup, Criterion, criterion_group, criterion_main};
-use pavia_codec::{Problem, decode, encode, from_value, to_value};
+use pavia_codec::{ErrorKind, Problem, decode, encode, from_value, to_value};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 use pavia_contract::{Bytes, Contract, ContractValue, Timestamp, TypeTable, Uuid, ValueError};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
@@ -85,18 +85,18 @@ fn codec_refused(c: &mut Criterion) {
   let refuse_nan = || {
     encode(&ty, &types, black_box(&value), Codec::Json)
       .expect_err("JSON refuses NaN")
-      .encode_failure()
+      .kind()
   };
-  assert_eq!(refuse_nan(), Some(EncodeError::NotJson));
+  assert_eq!(refuse_nan(), ErrorKind::Unencodable(EncodeError::NotJson));
   c.bench_function("codec/encode/refused", |b| b.iter(refuse_nan));
 
   let limits = DataLimits::default();
   let refuse_truncated = || {
     decode(&ty, &types, black_box(&[0x18]), Codec::Cbor, &limits)
       .expect_err("the CBOR integer is truncated")
-      .decode_failure()
+      .kind()
   };
-  assert_eq!(refuse_truncated(), Some(DecodeError::Malformed));
+  assert_eq!(refuse_truncated(), ErrorKind::Undecodable(DecodeError::Malformed));
   c.bench_function("codec/decode/refused", |b| b.iter(refuse_truncated));
 }
 
@@ -499,6 +499,12 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
   let too_deep = || from_value::<Empty>(black_box(Value::Map(vec![])), DataLimits { max_depth: 0, ..limits }).unwrap_err();
   assert_eq!(too_deep().problem(), &Problem::Value(ValueError::TooDeep));
   group.bench_function("too_deep", |b| b.iter(too_deep));
+  let types = Types::new();
+  let list = (0..17).fold(Type::from(Primitive::Any), |inner, _| Type::List(Box::new(inner)));
+  let arrays = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let encode_too_deep = || encode(&list, &types, black_box(&arrays), Codec::Cbor).unwrap_err().kind();
+  assert_eq!(encode_too_deep(), ErrorKind::TooDeep);
+  group.bench_function("encode_too_deep", |b| b.iter(encode_too_deep));
 }
 
 criterion_group!(
