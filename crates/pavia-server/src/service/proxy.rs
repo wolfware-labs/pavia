@@ -42,10 +42,10 @@ pub enum NotifyError {
   #[error("client notification is not registered")]
   Unregistered,
   /// An argument could not be converted to a contract value.
-  #[error("notification argument conversion failed: {0}")]
+  #[error("notification argument conversion failed")]
   Conversion(#[source] TypedError),
   /// The codec could not encode the declared arguments.
-  #[error("notification encoding failed: {0}")]
+  #[error("notification encoding failed")]
   Encoding(#[source] TypedError),
 }
 

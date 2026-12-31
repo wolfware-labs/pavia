@@ -359,6 +359,17 @@ async fn proxy_honors_destination_budget_on_result_and_detail() {
   }
 }
 
+#[test]
+fn notification_errors_keep_the_source_out_of_the_message() {
+  use std::error::Error;
+
+  let source = pavia_server::codec::to_value(&Choice::Other("New".into())).unwrap_err();
+  for error in [NotifyError::Conversion(source.clone()), NotifyError::Encoding(source)] {
+    let cause = error.source().unwrap();
+    assert!(!error.to_string().contains(&cause.to_string()), "{error}");
+  }
+}
+
 #[tokio::test]
 async fn proxy_refuses_unencodable_arguments_before_queueing() {
   for codec in [Codec::Json, Codec::Cbor] {
