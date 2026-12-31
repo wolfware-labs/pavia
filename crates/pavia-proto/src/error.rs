@@ -253,9 +253,10 @@ impl TryFrom<StatusCode> for ErrorStatus {
   type Error = OkIsNotAnError;
 
   fn try_from(value: StatusCode) -> Result<Self, Self::Error> {
-    match value {
-      StatusCode::Ok => Err(OkIsNotAnError),
-      _ => Ok(Self(value)),
+    if value == StatusCode::Ok {
+      Err(OkIsNotAnError)
+    } else {
+      Ok(Self(value))
     }
   }
 }

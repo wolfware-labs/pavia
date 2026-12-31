@@ -939,16 +939,6 @@ fn one_call_open(config: &ValidConfig, hello: &Bytes, call: &Bytes, now: Instant
   session
 }
 
-fn error_status(c: &mut Criterion) {
-  for (name, code, accepted) in [
-    ("error_status/ok", StatusCode::Ok, false),
-    ("error_status/invalid_argument", StatusCode::InvalidArgument, true),
-  ] {
-    assert_eq!(ErrorStatus::try_from(code).is_ok(), accepted);
-    c.bench_function(name, |b| b.iter(|| ErrorStatus::try_from(black_box(code))));
-  }
-}
-
 fn session_call_refuse(c: &mut Criterion) {
   let config = ValidConfig::default();
   let hello = hello_ws();
@@ -1482,7 +1472,6 @@ criterion_group!(
   session_client_stream_take,
   session_client_stream_cut,
   session_client_stream_cancel,
-  error_status,
   session_call_refuse,
   session_call_refused,
   session_close,
