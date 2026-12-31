@@ -277,14 +277,58 @@ fn service_method_order_does_not_change_the_manifest() {
   let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
   let service = &parsed["services"][0];
   assert_eq!(service["name"], "order");
-  let methods = service["server_methods"].as_array().unwrap();
-  assert_eq!(methods.len(), 2);
-  assert_eq!(methods[0]["name"], "system_notice");
-  assert_eq!(methods[1]["name"], "type");
+  assert_eq!(
+    service["server_methods"],
+    json!([
+      {"name":"system_notice", "kind":"call", "shape":"unary"},
+      {"name":"type", "kind":"call", "shape":"unary"}
+    ])
+  );
   assert_eq!(
     manifest::fingerprint(NAME, &forward).unwrap().bytes(),
     manifest::fingerprint(NAME, &reverse).unwrap().bytes()
   );
+}
+
+#[test]
+fn unrenamed_services_use_the_rust_trait_names() {
+  #[service]
+  trait SystemLog {
+    async fn record(&self);
+  }
+
+  #[service]
+  trait r#Type {
+    async fn describe(&self);
+  }
+
+  #[client]
+  trait UserEvents {
+    fn changed();
+  }
+
+  impl SystemLog for Example {
+    async fn record(&self) {}
+  }
+
+  impl r#Type for Example {
+    async fn describe(&self) {}
+  }
+
+  let mut services = Services::new();
+  services.add(UserEventsClient).unwrap();
+  services.add(TypeService::new(Example)).unwrap();
+  services.add(SystemLogService::new(Example)).unwrap();
+
+  let text = manifest::render(NAME, &services).unwrap();
+  let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+  let names: Vec<_> = parsed["services"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|service| service["name"].as_str().unwrap())
+    .collect();
+  assert_eq!(names, ["SystemLog", "Type", "UserEvents"]);
 }
 
 #[test]
