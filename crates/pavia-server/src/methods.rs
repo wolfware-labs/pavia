@@ -372,6 +372,8 @@ pub(crate) enum Undeclared {
   /// No client method of that name is declared.
   #[error("the client declares no method of this name")]
   Method,
+  #[error("the method is registered for another client declaration")]
+  OtherDeclaration,
   /// A call to a method declared as a notification.
   #[error("the client method takes NOTIFY, not CALL")]
   NotACall,

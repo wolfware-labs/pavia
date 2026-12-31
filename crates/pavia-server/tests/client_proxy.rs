@@ -1,3 +1,5 @@
+#[path = "support/log.rs"]
+mod log;
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
@@ -210,7 +212,12 @@ async fn proxy_requires_registered_companion() {
     ] {
       pavia_server::__private::register_client_method(&mut manual, method, entry).unwrap();
     }
-    for services in [Services::new(), other, manual] {
+    let mismatch = "the method is registered for another client declaration";
+    for (services, reason) in [
+      (Services::new(), "the client declares no method of this name"),
+      (other, mismatch),
+      (manual, mismatch),
+    ] {
       let (mut socket, context) = connected(codec, services).await;
       let client = CallbackClient::to(context.calling_session());
       let error = timeout(EXPECT_WITHIN, client.number(7, CallOptions::default()))
@@ -221,10 +228,16 @@ async fn proxy_requires_registered_companion() {
         (error.code(), error.nx()),
         (pavia_proto::registry::StatusCode::Unimplemented, true)
       );
+      let (log, _guard) = log::capture_log();
       assert!(matches!(
         client.system_notice(7, "hi".into()).await,
         Err(NotifyError::Unregistered)
       ));
+      let text = log.text();
+      let id = context.session_id().unwrap().as_str();
+      let expected =
+        format!(r#"notification to the client refused session={id:?} method="callback/systemNotice" reason={reason}"#);
+      assert!(text.contains(&expected), "{text}");
       assert!(timeout(Duration::from_millis(20), socket.next()).await.is_err());
     }
   }

@@ -5,6 +5,7 @@ use pavia_codec::TypedError;
 use pavia_contract::ContractValue;
 use pavia_proto::data::{DataLimits, Value};
 use pavia_proto::registry::StatusCode;
+use pavia_proto::session_id::SessionId;
 use thiserror::Error;
 
 use crate::methods::{ClientRegistration, HandlerContext, MethodName, Typing, Undeclared};
@@ -81,11 +82,18 @@ fn binding<'a>(
   method: &str,
   count: usize,
   check: fn(&ClientRegistration, usize) -> Result<(), Undeclared>,
-) -> Option<(&'a MethodName, &'a Arc<Typing>)> {
-  let (name, registration) = ctx.endpoint().delivery().client.get_key_value(method)?;
-  let (registered, typing) = registration.binding.as_ref()?;
-  check(registration, count).ok()?;
-  (*registered == id).then_some((name, typing))
+) -> Result<(&'a MethodName, &'a Arc<Typing>), Undeclared> {
+  let (name, registration) = ctx
+    .endpoint()
+    .delivery()
+    .client
+    .get_key_value(method)
+    .ok_or(Undeclared::Method)?;
+  check(registration, count)?;
+  match &registration.binding {
+    Some((registered, typing)) if *registered == id => Ok((name, typing)),
+    _ => Err(Undeclared::OtherDeclaration),
+  }
 }
 
 impl sealed::Notify<bool> for CallingSession<'_> {
@@ -97,10 +105,15 @@ impl sealed::Notify<bool> for CallingSession<'_> {
     arguments: impl FnOnce() -> Result<Vec<Value>, TypedError> + Send,
   ) -> Result<bool, NotifyError> {
     let ctx = self.0;
-    let Some((name, typing)) = binding(ctx, id, method, count, Undeclared::notify) else {
-      tracing::warn!(session = ?ctx.session_id(), method, "notification to the client refused");
-      return Err(NotifyError::Unregistered);
-    };
+    let (name, typing) = binding(ctx, id, method, count, Undeclared::notify).map_err(|undeclared| {
+      tracing::warn!(
+        session = ctx.session_id().map(SessionId::as_str),
+        method,
+        reason = %undeclared,
+        "notification to the client refused"
+      );
+      NotifyError::Unregistered
+    })?;
     let args = Value::Array(arguments().map_err(NotifyError::Conversion)?);
     let data = pavia_codec::encode(&typing.params, &typing.types, &args, ctx.codec()).map_err(NotifyError::Encoding)?;
     Ok(
@@ -150,7 +163,7 @@ impl sealed::Call for CallingSession<'_> {
     detail: Option<Decode<D>>,
   ) -> Result<R, CallError<D>> {
     let ctx = self.0;
-    let Some((name, typing)) = binding(ctx, id, method, count, Undeclared::call) else {
+    let Ok((name, typing)) = binding(ctx, id, method, count, Undeclared::call) else {
       return Err(CallError::new(
         StatusCode::Unimplemented,
         "client call is not registered",
