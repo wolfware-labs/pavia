@@ -444,7 +444,7 @@ impl Settled {
     };
     let encoded = match outcome {
       Ok(Finished::Result(value)) => {
-        encode_answer(&value, codec, typing.map(|t| (t.returns(), t.types.as_ref()))).map(Self::Result)
+        encode_data(&value, codec, typing.map(|t| (t.returns(), t.types.as_ref()))).map(Self::Result)
       }
       Ok(Finished::End) => return Self::End,
       Err(HandlerError::Closed) => return Self::Closed,
@@ -453,7 +453,7 @@ impl Settled {
         let (code, msg, detail, meta) = status.into_parts();
         let detail_dropped = detail.is_some() && !declares_error;
         let encoded = match detail {
-          Some(value) if declares_error => encode_answer(&value, codec, typing.map(|t| (t.error(), t.types.as_ref()))),
+          Some(value) if declares_error => encode_data(&value, codec, typing.map(|t| (t.error(), t.types.as_ref()))),
           _ => Ok(Bytes::new()),
         };
         encoded.map(|detail| Self::Status {
@@ -942,7 +942,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 }
 
-fn encode_answer(value: &Value, codec: Codec, typed: Option<(&Type, &Types)>) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
+fn encode_data(value: &Value, codec: Codec, typed: Option<(&Type, &Types)>) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
   let Some((ty, types)) = typed else {
     return Ok(encode(value, codec, 0)?);
   };

@@ -46,7 +46,7 @@ impl Outgoing {
       return;
     }
     let params = typing.as_ref().map(|t| (&t.params, t.types.as_ref()));
-    let data = match super::encode_answer(&Value::Array(arguments), codec, params) {
+    let data = match super::encode_data(&Value::Array(arguments), codec, params) {
       Ok(data) => data,
       Err(error) => {
         let refusal = CallError::new(
