@@ -50,10 +50,12 @@ fn finds_contract_through_the_server_reexport() {
 }
 
 use pavia_server::contract::Contract;
+use pavia_server::methods::StatusError;
+use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::service::ServiceError;
 
-#[derive(Contract, ServiceError)]
+#[derive(Contract, ServiceError, Debug, PartialEq)]
 #[pavia(open)]
 enum SendError {
   #[service_error(msg = "{{limit}} {type} / {max} / {max}", status = INVALID_ARGUMENT)]
@@ -82,14 +84,15 @@ fn derives_public_messages_with_only_the_server_dependency() {
   let empty = SendError::Empty.into_status();
   assert_eq!(StatusCode::from(empty.code()), StatusCode::InvalidArgument);
   assert_eq!(empty.msg(), "{missing}");
-  let missing = SendError::Missing("private".into()).into_status();
-  assert_eq!(StatusCode::from(missing.code()), StatusCode::NotFound);
-  assert_eq!(missing.msg(), "room {unknown}");
-  let other = SendError::Other("future".into());
-  assert!(matches!(&other, SendError::Other(name) if name == "future"));
-  let unknown = other.into_status();
-  assert_eq!(StatusCode::from(unknown.code()), StatusCode::Internal);
-  assert_eq!(unknown.msg(), "internal error");
+  let room = String::from("private");
+  assert_eq!(
+    SendError::Missing(room.clone()).into_status(),
+    StatusError::new(ErrorStatus::NOT_FOUND, "room {unknown}").with_detail(SendError::Missing(room))
+  );
+  assert_eq!(
+    SendError::Other("future".into()).into_status(),
+    StatusError::new(ErrorStatus::INTERNAL, "internal error").without_detail()
+  );
 }
 
 #[test]
