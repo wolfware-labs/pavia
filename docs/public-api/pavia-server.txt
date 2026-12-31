@@ -444,6 +444,9 @@ impl pavia_server::websocket::Endpoint<pavia_server::websocket::Serving>
 impl pavia_server::websocket::Transport
 impl<'a> !core::panic::unwind_safe::RefUnwindSafe for pavia_server::service::CallingSession<'a>
 impl<'a> !core::panic::unwind_safe::UnwindSafe for pavia_server::service::CallingSession<'a>
+impl<'a> core::clone::Clone for pavia_server::service::CallingSession<'a>
+impl<'a> core::fmt::Debug for pavia_server::service::CallingSession<'a>
+impl<'a> core::marker::Copy for pavia_server::service::CallingSession<'a>
 impl<'a> core::marker::Freeze for pavia_server::service::CallingSession<'a>
 impl<'a> core::marker::Send for pavia_server::service::CallingSession<'a>
 impl<'a> core::marker::Sync for pavia_server::service::CallingSession<'a>
@@ -783,6 +786,7 @@ impl<T> alloc::borrow::ToOwned for pavia_server::methods::RegisterError where T:
 impl<T> alloc::borrow::ToOwned for pavia_server::methods::StatusError<D> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::origin::AllowedOrigins where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::origin::InvalidOrigin where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_server::service::CallingSession<'a> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::service::NoDetail where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::sessions::CallError<D> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::sessions::CallOptions where T: core::clone::Clone
@@ -954,6 +958,7 @@ impl<T> core::clone::CloneToUninit for pavia_server::methods::RegisterError wher
 impl<T> core::clone::CloneToUninit for pavia_server::methods::StatusError<D> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::origin::AllowedOrigins where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::origin::InvalidOrigin where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_server::service::CallingSession<'a> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::service::NoDetail where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::sessions::CallError<D> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::sessions::CallOptions where T: core::clone::Clone
@@ -1527,8 +1532,12 @@ pub fn pavia_server::service::Accepts<T>::try_into(self) -> core::result::Result
 pub fn pavia_server::service::Accepts<T>::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::service::CallingSession<'a>::borrow(&self) -> &T
 pub fn pavia_server::service::CallingSession<'a>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::service::CallingSession<'a>::clone(&self) -> Self
+pub fn pavia_server::service::CallingSession<'a>::clone_into(&self, &mut T)
+pub fn pavia_server::service::CallingSession<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn pavia_server::service::CallingSession<'a>::from(T) -> T
 pub fn pavia_server::service::CallingSession<'a>::into(self) -> U
+pub fn pavia_server::service::CallingSession<'a>::to_owned(&self) -> T
 pub fn pavia_server::service::CallingSession<'a>::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::service::CallingSession<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::service::CallingSession<'a>::type_id(&self) -> core::any::TypeId
@@ -1994,6 +2003,7 @@ pub type pavia_server::service::CallingSession<'_>::Sent = bool
 pub type pavia_server::service::CallingSession<'a>::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::service::CallingSession<'a>::Error = never
 pub type pavia_server::service::CallingSession<'a>::Output = T
+pub type pavia_server::service::CallingSession<'a>::Owned = T
 pub type pavia_server::service::NoDetail::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::service::NoDetail::Error = never
 pub type pavia_server::service::NoDetail::Output = T
@@ -2087,6 +2097,7 @@ pub unsafe fn pavia_server::methods::RegisterError::clone_to_uninit(&self, *mut 
 pub unsafe fn pavia_server::methods::StatusError<D>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::origin::AllowedOrigins::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::origin::InvalidOrigin::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_server::service::CallingSession<'a>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::service::NoDetail::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::sessions::CallError<D>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::sessions::CallOptions::clone_to_uninit(&self, *mut u8)

@@ -12,6 +12,7 @@ use crate::methods::{ClientRegistration, HandlerContext, MethodName, Typing, Und
 use crate::sessions::{CallError, CallOptions};
 
 /// The session that invoked a handler, borrowed for a client proxy.
+#[derive(Debug, Clone, Copy)]
 pub struct CallingSession<'a>(&'a HandlerContext);
 
 impl<'a> CallingSession<'a> {

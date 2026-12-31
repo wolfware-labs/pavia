@@ -125,6 +125,14 @@ async fn request(socket: &mut Socket, method: &str, kind: u8, stream: u64) -> Ve
 }
 
 #[tokio::test]
+async fn calling_session_is_copyable_and_debuggable() {
+  let (_socket, context) = peer(Codec::Cbor).await;
+  let session = context.calling_session();
+  let _client = CallbackClient::to(session);
+  assert!(format!("{session:?}").starts_with("CallingSession("));
+}
+
+#[tokio::test]
 async fn proxy_answers() {
   for (codec, arguments, result) in [
     (Codec::Json, br#"["7"]"#.as_slice(), br#""9""#.as_slice()),
