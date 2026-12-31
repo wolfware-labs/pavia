@@ -125,7 +125,7 @@ impl Lane {
         tracing::warn!(session, method, reason = refusal.msg, "notification not authorized, dropped");
       }
       Notified::Status { code, msg } => {
-        tracing::warn!(session, method, code = ?code, msg = %log_text(&msg), "notification handler returned an error");
+        tracing::warn!(session, method, code = ?code, msg = ?log_text(&msg).to_string(), "notification handler returned an error");
       }
       Notified::Faulted(fault) => failures.report(session, Scope::Notification { method: &name }, &fault),
     }

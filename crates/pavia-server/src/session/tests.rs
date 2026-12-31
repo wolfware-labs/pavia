@@ -5636,7 +5636,7 @@ async fn logs_the_source_chain_of_an_unexpected_notification_error() {
 async fn cuts_and_escapes_a_notification_status_without_replying() {
   let (log, _logging) = capture_log();
   let mut methods = Services::new();
-  const PREFIX: &str = "public\nnext\u{1b}";
+  const PREFIX: &str = "public\"\nnext\u{1b}";
   const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
   let handler = Handler::fallible(0, |_| async {
     let code = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
@@ -5653,7 +5653,7 @@ async fn cuts_and_escapes_a_notification_status_without_replying() {
   nothing_sent(&mut socket).await;
   let text = log.text();
   let padding = "x".repeat(LIMIT - PREFIX.len());
-  let expected = format!(r"code=InvalidArgument msg=public\nnext\u{{1b}}{padding}…");
+  let expected = format!(r#"code=InvalidArgument msg="public\"\\nnext\\u{{1b}}{padding}…""#);
   assert!(text.contains(&expected), "{text}");
   assert_eq!(text.lines().count(), 1);
   assert!(!text.contains("private tail"));
@@ -5675,7 +5675,7 @@ async fn logs_a_failing_or_panicking_notification_handler_and_keeps_the_session(
   )
   .await;
   assert!(log.text().contains("disk full"), "{}", log.text());
-  assert!(log.text().contains("code=NotFound msg=no such room"), "{}", log.text());
+  assert!(log.text().contains(r#"code=NotFound msg="no such room""#), "{}", log.text());
   assert_every_line_names(&log, &session);
   pinged(&mut socket, 2).await;
   assert_eq!(failing.iter().map(|method| lines_naming(&log, method)).sum::<usize>(), 3);
