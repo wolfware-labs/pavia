@@ -28,6 +28,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Handover, Received, SUBPROTOCOL, Transport, is_key};
 use crate::auth::{AllowAll, Permissive};
+use crate::endpoint::{Published, contract_response};
 use crate::methods::MethodEntry;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
@@ -952,26 +953,6 @@ async fn serves_the_published_manifest_with_its_etag() {
   );
 }
 
-#[test]
-fn answers_the_contract_path_alike_on_every_http_version() {
-  let manifest = manifest();
-  let config = published(&manifest);
-  let tag = etag(&manifest);
-  for version in [Version::HTTP_10, Version::HTTP_11, Version::HTTP_2, Version::HTTP_3] {
-    let request = Request::get(CONTRACT).version(version).body(()).unwrap();
-    let response = super::contract_response(config.published.as_ref(), &request);
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::ETAG], tag);
-    for method in [Method::GET, Method::HEAD, Method::POST, Method::CONNECT] {
-      let request = Request::builder().method(method).version(version).body(()).unwrap();
-      let response = super::contract_response(None, &request);
-      assert_eq!(response.status(), StatusCode::NOT_FOUND);
-      assert!(response.body().is_end_stream());
-      assert!(!response.headers().contains_key(header::ETAG));
-    }
-  }
-}
-
 #[tokio::test]
 async fn answers_a_matching_if_none_match_with_304() {
   let manifest = manifest();
@@ -995,7 +976,7 @@ async fn answers_a_matching_if_none_match_with_304() {
       for value in &values {
         request = request.header(header::IF_NONE_MATCH, value);
       }
-      let response = super::contract_response(config.published.as_ref(), &request.body(()).unwrap());
+      let response = contract_response(config.published.as_ref(), &request.body(()).unwrap());
       assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{values:?}");
       assert_eq!(response.headers()[header::ETAG], tag);
       assert!(response.body().is_end_stream());
@@ -1006,75 +987,6 @@ async fn answers_a_matching_if_none_match_with_304() {
   assert!(headers.starts_with("HTTP/1.1 304 Not Modified\r\n"));
   assert!(headers.contains(&format!("\r\netag: {tag}\r\n")));
   assert!(body.is_empty());
-}
-
-#[tokio::test]
-async fn ignores_a_malformed_if_none_match_field() {
-  let manifest = manifest();
-  let config = published(&manifest);
-  let tag = etag(&manifest);
-  let body = manifest.render().unwrap();
-  for values in [
-    vec!["*,".to_string()],
-    vec!["*, \"x\"".to_string()],
-    vec!["\"x\", *".to_string()],
-    vec![format!("*, {tag}")],
-    vec!["*".to_string(), tag.clone()],
-    vec![format!("w/\"x\", {tag}")],
-    vec![format!("{tag}, \"unterminated")],
-    vec![format!("\"x\" {tag}")],
-    vec![format!("\"a b\", {tag}")],
-    vec![format!("\"x\"tail, {tag}")],
-    vec![tag.clone(), "w/\"x\"".to_string()],
-    vec!["\"unterminated".to_string(), tag.clone()],
-    vec![tag.clone(), "*".to_string()],
-  ] {
-    let mut request = Request::get(CONTRACT);
-    for value in &values {
-      request = request.header(header::IF_NONE_MATCH, value);
-    }
-    let response = super::contract_response(config.published.as_ref(), &request.body(()).unwrap());
-    assert_eq!(response.status(), StatusCode::OK, "{values:?}");
-    assert_eq!(response.headers()[header::ETAG], tag);
-    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
-  }
-}
-
-#[test]
-fn accepts_obs_text_inside_an_if_none_match_tag() {
-  let tag = HeaderValue::from_static("\"match\"");
-  let mut headers = hyper::HeaderMap::new();
-  headers.insert(
-    header::IF_NONE_MATCH,
-    HeaderValue::from_bytes(b"\"\x80\xff\", \"match\"").unwrap(),
-  );
-  assert!(super::not_modified(&headers, &tag));
-}
-
-#[tokio::test]
-async fn serves_the_manifest_when_no_tag_matches() {
-  let manifest = manifest();
-  let config = published(&manifest);
-  let tag = etag(&manifest);
-  let body = manifest.render().unwrap();
-  for value in [
-    HeaderValue::from_static("\"different\""),
-    HeaderValue::from_str(&tag.to_ascii_uppercase()).unwrap(),
-    HeaderValue::from_str(tag.trim_matches('"')).unwrap(),
-    HeaderValue::from_str(&format!("w/{tag}")).unwrap(),
-    HeaderValue::from_str(&format!("W/W/{tag}")).unwrap(),
-    HeaderValue::from_static("**"),
-    HeaderValue::from_str(&format!("{tag}x")).unwrap(),
-    HeaderValue::from_str(&format!("\" {} \"", tag.trim_matches('"'))).unwrap(),
-    HeaderValue::from_static(""),
-    HeaderValue::from_bytes(b"\xff").unwrap(),
-  ] {
-    let request = Request::get(CONTRACT).header(header::IF_NONE_MATCH, value).body(()).unwrap();
-    let response = super::contract_response(config.published.as_ref(), &request);
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::ETAG], tag);
-    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
-  }
 }
 
 #[tokio::test]
@@ -1089,24 +1001,6 @@ async fn answers_head_with_the_headers_of_get() {
   let (next, body) = fetch(&mut stream, CONTRACT, "").await;
   assert!(next.starts_with("HTTP/1.1 200 OK\r\n"));
   assert_eq!(body, manifest.render().unwrap());
-}
-
-#[test]
-fn refuses_other_methods_on_a_published_contract_with_405() {
-  let config = published(&manifest());
-  for method in [
-    Method::POST,
-    Method::PUT,
-    Method::DELETE,
-    Method::CONNECT,
-    Method::from_bytes(b"get").unwrap(),
-  ] {
-    let request = Request::builder().method(method).body(()).unwrap();
-    let response = super::contract_response(config.published.as_ref(), &request);
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(response.headers()[header::ALLOW], "GET, HEAD");
-    assert!(response.body().is_end_stream());
-  }
 }
 
 #[tokio::test]
@@ -1209,7 +1103,10 @@ fn publishes_a_manifest_that_matches_the_session_contract() {
   let fingerprint = Fingerprint::new(manifest.fingerprint().unwrap());
   for contract in [Some(fingerprint), None] {
     let config = with_contract(contract).with_manifest(&manifest).unwrap();
-    assert_eq!(config.published.unwrap().etag, etag(&manifest));
+    assert_eq!(
+      config.published.unwrap(),
+      Published::new(manifest.render().unwrap(), fingerprint)
+    );
   }
 }
 
@@ -1577,70 +1474,6 @@ async fn serves_an_in_memory_connection() {
   assert_eq!(selected(&response), [SUBPROTOCOL]);
   send(&mut socket, &b"\x00\x04\x00\x00\x00"[..]).await;
   assert_eq!(reply(&mut socket).await, Message::binary(&b"\x00\x04\x00\x00\x00"[..]));
-}
-
-#[test]
-fn selects_only_the_endpoint_and_the_exact_contract_path() {
-  let config = Config::new(PATH, &ValidConfig::default());
-  assert_eq!(super::route(&config, PATH), Some(super::Route::Endpoint));
-  assert_eq!(super::route(&config, CONTRACT), Some(super::Route::Contract));
-  for path in [
-    "/rt/",
-    "/rt/.well-known/pavia/contract/",
-    "/rt/.well-known/pavia/Contract",
-    "/rt/.well-known/pavia/../pavia/contract",
-    "/rt/.well-known/pavia/./contract",
-    "/rt/%2Ewell-known/pavia/contract",
-    "/rtx",
-    "/rt/.well-known/pavia/contractx",
-    "/other",
-  ] {
-    assert_eq!(super::route(&config, path), None, "{path}");
-  }
-}
-
-#[test]
-fn joins_a_root_endpoint_and_the_contract_path_with_one_slash() {
-  let config = Config::new("/", &ValidConfig::default());
-  assert_eq!(super::route(&config, "/"), Some(super::Route::Endpoint));
-  assert_eq!(
-    super::route(&config, "/.well-known/pavia/contract"),
-    Some(super::Route::Contract)
-  );
-  let unexpected: Vec<_> = [
-    "//.well-known/pavia/contract",
-    "/.well-known/pavia/contract/",
-    "/.well-known/pavia/Contract",
-    "/%2Ewell-known/pavia/contract",
-    "/.well-known/pavia/contractx",
-    "/rt",
-    "//",
-    "/x/.well-known/pavia/contract",
-  ]
-  .into_iter()
-  .filter(|path| super::route(&config, path).is_some())
-  .collect();
-  assert!(unexpected.is_empty(), "{unexpected:?}");
-}
-
-#[test]
-fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
-  let config = Config::new("/rt/", &ValidConfig::default());
-  assert_eq!(super::route(&config, "/rt/"), Some(super::Route::Endpoint));
-  assert_eq!(super::route(&config, CONTRACT), Some(super::Route::Contract));
-  for path in ["/rt", "/rt//.well-known/pavia/contract", "/rt/.well-known/pavia/contract/"] {
-    assert_eq!(super::route(&config, path), None, "{path}");
-  }
-}
-
-#[test]
-fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
-  let config = Config::new("/rt//", &ValidConfig::default());
-  assert_eq!(super::route(&config, CONTRACT), None);
-  assert_eq!(
-    super::route(&config, "/rt//.well-known/pavia/contract"),
-    Some(super::Route::Contract)
-  );
 }
 
 #[test]

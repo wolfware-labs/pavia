@@ -59,6 +59,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::auth::{Authenticator, Authorizer, RequestContext, headers_fit};
+use crate::endpoint::{Published, Route, contract_response, route, status, status_with};
 use crate::methods::EndpointContext;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
@@ -67,7 +68,6 @@ use crate::sessions::{DEFAULT_MAX_GROUPS, Registry};
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
 
-const CONTRACT_PATH: &str = "/.well-known/pavia/contract";
 const EARLY_DATA: HeaderName = HeaderName::from_static("early-data");
 const WEBSOCKET_VERSION: &str = "13";
 const CLOSE_CODE_OFFSET: u16 = 4000;
@@ -75,21 +75,6 @@ const MAX_CLOSE_REASON: usize = 123;
 /// Total time for a closing session's final messages and WebSocket close.
 pub(crate) const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
-
-#[derive(Clone, PartialEq, Eq)]
-struct Published {
-  body: Bytes,
-  etag: HeaderValue,
-}
-
-impl fmt::Debug for Published {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("Published")
-      .field("etag", &self.etag)
-      .field("bytes", &self.body.len())
-      .finish()
-  }
-}
 
 /// Why the endpoint cannot publish a manifest.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -192,23 +177,15 @@ impl Config {
     {
       return Err(PublishError::Mismatch { configured, published });
     }
-    let etag = HeaderValue::from_str(&format!("\"{published}\"")).expect("a quoted hex fingerprint is a valid header value");
-    self.published = Some(Published {
-      body: Bytes::from(body),
-      etag,
-    });
+    self.published = Some(Published::new(body, published));
     Ok(self)
-  }
-
-  fn contract_base(&self) -> &str {
-    self.path.strip_suffix('/').unwrap_or(&self.path)
   }
 
   /// The contract path (§12.6), joining the endpoint and `.well-known/pavia/contract`
   /// with one slash. The path is reserved even when publication is off.
   #[must_use]
   pub fn contract_path(&self) -> String {
-    format!("{}{CONTRACT_PATH}", self.contract_base())
+    crate::endpoint::contract_path(&self.path)
   }
 
   /// The configuration of the sessions on this endpoint.
@@ -683,7 +660,7 @@ impl<H: Accept> Endpoint<H> {
     peer: Option<SocketAddr>,
     handover: Option<&Handover>,
   ) -> Response<Full<Bytes>> {
-    match route(&self.config, request.uri().path()) {
+    match route(&self.config.path, request.uri().path()) {
       Some(Route::Endpoint) => {}
       Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
       None => return status(StatusCode::NOT_FOUND),
@@ -922,86 +899,6 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
   }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Route {
-  /// The endpoint path itself, [`Config::path`].
-  Endpoint,
-  /// The manifest path (§12.6) joins [`Config::path`] and `/.well-known/pavia/contract` with one slash.
-  /// It returns 404 while publication is disabled.
-  Contract,
-}
-
-fn route(config: &Config, path: &str) -> Option<Route> {
-  if path == config.path {
-    return Some(Route::Endpoint);
-  }
-  (path.strip_prefix(config.contract_base()) == Some(CONTRACT_PATH)).then_some(Route::Contract)
-}
-
-fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {
-  let Some(published) = published else {
-    return status(StatusCode::NOT_FOUND);
-  };
-  if !matches!(*request.method(), Method::GET | Method::HEAD) {
-    return status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "GET, HEAD");
-  }
-  let mut response = if not_modified(request.headers(), &published.etag) {
-    status(StatusCode::NOT_MODIFIED)
-  } else {
-    let mut response = status_with(StatusCode::OK, header::CONTENT_TYPE, "application/json");
-    *response.body_mut() = Full::new(published.body.clone());
-    response
-  };
-  response.headers_mut().insert(header::ETAG, published.etag.clone());
-  response
-}
-
-/// Matches a lone wildcard or weakly compares tags across all If-None-Match lines (RFC 9110 §5.3, §13.1.2).
-/// Empty list elements are ignored, but a malformed tag invalidates the field (§5.6.1.2, §8.8.3).
-fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
-  let mut lines = headers.get_all(header::IF_NONE_MATCH).iter().enumerate();
-  let mut matched = false;
-  while let Some((index, value)) = lines.next() {
-    let line = skip_ows(value.as_bytes());
-    if let Some(rest) = line.strip_prefix(b"*") {
-      return index == 0 && lines.next().is_none() && skip_ows(rest).is_empty();
-    }
-    let Some(found) = entity_tags_match(line, etag.as_bytes()) else {
-      return false;
-    };
-    matched |= found;
-  }
-  matched
-}
-
-fn skip_ows(mut bytes: &[u8]) -> &[u8] {
-  while let [b' ' | b'\t', rest @ ..] = bytes {
-    bytes = rest;
-  }
-  bytes
-}
-
-fn entity_tags_match(mut line: &[u8], etag: &[u8]) -> Option<bool> {
-  let mut matched = false;
-  while !line.is_empty() {
-    if !line.starts_with(b",") {
-      let tag = line.strip_prefix(b"W/").unwrap_or(line);
-      let opaque = tag.strip_prefix(b"\"")?;
-      let end = opaque
-        .iter()
-        .position(|byte| !matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff))?;
-      let rest = opaque[end..].strip_prefix(b"\"")?;
-      matched |= &tag[..end + 2] == etag;
-      line = skip_ows(rest);
-      if line.is_empty() {
-        break;
-      }
-    }
-    line = skip_ows(line.strip_prefix(b",")?);
-  }
-  Some(matched)
-}
-
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 ///
@@ -1083,18 +980,6 @@ fn is_key(key: &[u8]) -> bool {
     && key[..22]
       .iter()
       .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
-}
-
-fn status<B: Default>(code: StatusCode) -> Response<B> {
-  let mut response = Response::new(B::default());
-  *response.status_mut() = code;
-  response
-}
-
-fn status_with<B: Default>(code: StatusCode, name: HeaderName, value: &'static str) -> Response<B> {
-  let mut response = status(code);
-  response.headers_mut().insert(name, HeaderValue::from_static(value));
-  response
 }
 
 /// Builds the 101 response without `Sec-WebSocket-Extensions`, regardless of the client's offer (§4.3).
