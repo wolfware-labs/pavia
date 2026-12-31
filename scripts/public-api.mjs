@@ -5,9 +5,9 @@ import { join, relative, resolve } from "node:path";
 const [, , mode, work, target, output, nightly] = process.argv;
 const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
 const sealedPublic = new Map([["pavia-server", [
-  { module: "websocket", name: "Accept", bound: "sealed::Sealed" },
-  { module: "service", name: "NotifyTarget", source: "proxy", bound: "sealed::Notify", method: "send_notification" },
-  { module: "service", name: "CallTarget", source: "proxy", bound: "sealed::Call", method: "send_call" },
+  { module: "websocket", name: "Accept", bound: "sealed::Sealed", args: "none" },
+  { module: "service", name: "NotifyTarget", source: "proxy", bound: "sealed::Notify", args: "sent", method: "send_notification" },
+  { module: "service", name: "CallTarget", source: "proxy", bound: "sealed::Call", args: "none", method: "send_call" },
 ]]]);
 const sealedHub = new Map([
   ["pavia-contract", ["FieldTable", "VariantTable"]],
@@ -244,15 +244,15 @@ function compilerItems(items, index, paths) {
   return generated;
 }
 
-function publicSeal(item, { bound, method }, owner, index, paths) {
+function publicSeal(item, { bound, method, args }, owner, index, paths) {
   const seal = item?.inner.trait?.bounds.find((b) => b.trait_bound?.trait.path === bound)?.trait_bound.trait;
   if (!seal || paths[seal.id]?.path.join("::") !== owner + "::" + bound) return;
-  if (bound === "sealed::Notify") {
-    const args = seal.args?.angle_bracketed;
-    const sent = args?.args[0]?.type?.qualified_path;
-    if (args?.args.length !== 1 || args.constraints.length || sent?.name !== "Sent" ||
+  if (args === "sent") {
+    const list = seal.args?.angle_bracketed;
+    const sent = list?.args[0]?.type?.qualified_path;
+    if (list?.args.length !== 1 || list.constraints.length || sent?.name !== "Sent" ||
       sent.self_type.generic !== "Self" || sent.trait?.id !== item.id) return;
-  } else if (seal.args) return;
+  } else if (args !== "none" || seal.args) return;
   if (method && !index[seal.id]?.inner.trait?.items.some((id) =>
     index[id]?.name === method && index[id].inner.function?.has_body === false)) return;
   return seal.id;

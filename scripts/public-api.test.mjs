@@ -754,6 +754,12 @@ for (const [name, problem, change] of [
   ["NotifyTarget", "wrong result", serverSource.replace("Notify<Self::Sent>", "Notify<()>")],
   ["CallTarget", "wrong bound", serverSource.replace("trait Call ", "trait Other ").replace("sealed::Call", "sealed::Other")],
   ["CallTarget", "empty marker", serverSource.replace("fn send_call(&self);", "")],
+  ["CallTarget", "default method body", serverSource.replace("fn send_call(&self);", "fn send_call(&self) {}")],
+  ["CallTarget", "generic seal argument", serverSource.replace("trait Call {", "trait Call<T> {")
+    .replace("sealed::Call {}", "sealed::Call<()> {}")],
+  ["NotifyTarget", "another trait's Sent", serverSource.replace("mod proxy {",
+    "pub trait Other { type Sent; } mod proxy { use super::Other;")
+    .replace("sealed::Notify<Self::Sent>", "Other + sealed::Notify<<Self as Other>::Sent>")],
   ["NotifyTarget", "wrong module", serverSource.replace("mod proxy {", "mod other {").replace("use proxy::", "use other::")],
   ["NotifyTarget", "exposed seal", serverSource.replace("mod proxy {", "mod proxy { pub use sealed::Notify;")
     .replace("proxy::{CallTarget", "proxy::{Notify, CallTarget")],
