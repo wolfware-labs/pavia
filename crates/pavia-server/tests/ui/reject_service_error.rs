@@ -163,4 +163,31 @@ enum Inner {
     Bad(#[service_error(from)] String),
 }
 
+#[derive(Contract, ServiceError)]
+#[service_error(sever = "relay")]
+enum UnknownEnumKey {
+    #[service_error(status = NOT_FOUND, msg = "missing")]
+    Bad,
+}
+
+#[derive(Contract, ServiceError)]
+#[service_error(server = "relay", server = "relay")]
+enum DuplicateServer {
+    #[service_error(status = NOT_FOUND, msg = "missing")]
+    Bad,
+}
+
+#[derive(Contract, ServiceError)]
+#[service_error(server = relay)]
+enum UnquotedServer {
+    #[service_error(status = NOT_FOUND, msg = "missing")]
+    Bad,
+}
+
+#[derive(Contract, ServiceError)]
+enum ConversionFunction {
+    #[service_error(status = try_from, msg = "missing")]
+    Bad,
+}
+
 fn main() {}

@@ -34,19 +34,19 @@ error: expected a bare status identifier
 42 |     #[service_error(status = status(), msg = "error")]
    |                              ^^^^^^
 
-error: unknown service_error attribute
+error: expected `status` or `msg`
   --> tests/ui/reject_service_error.rs:48:21
    |
 48 |     #[service_error(from = "std::io::Error", msg = "error")]
    |                     ^^^^
 
-error: duplicate service_error attribute
+error: `status` is given twice
   --> tests/ui/reject_service_error.rs:54:40
    |
 54 |     #[service_error(status = INTERNAL, status = NOT_FOUND, msg = "error")]
    |                                        ^^^^^^
 
-error: duplicate service_error attribute
+error: `msg` is given twice
   --> tests/ui/reject_service_error.rs:60:32
    |
 60 |     #[service_error(msg = "a", msg = "b")]
@@ -136,11 +136,29 @@ error: a catch-all cannot declare an error mapping
 156 |     #[service_error(status = INTERNAL, msg = "other")]
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: unknown service_error attribute
+error: `service_error` goes on the enum or a variant, not on a field
    --> tests/ui/reject_service_error.rs:163:9
     |
 163 |     Bad(#[service_error(from)] String),
     |         ^^^^^^^^^^^^^^^^^^^^^^
+
+error: expected `server`
+   --> tests/ui/reject_service_error.rs:167:17
+    |
+167 | #[service_error(sever = "relay")]
+    |                 ^^^^^
+
+error: `server` is given twice
+   --> tests/ui/reject_service_error.rs:174:35
+    |
+174 | #[service_error(server = "relay", server = "relay")]
+    |                                   ^^^^^^
+
+error: expected string literal
+   --> tests/ui/reject_service_error.rs:181:26
+    |
+181 | #[service_error(server = relay)]
+    |                          ^^^^^
 
 error[E0599]: no associated function or constant named `OK` found for struct `ErrorStatus` in the current scope
   --> tests/ui/reject_service_error.rs:18:30
@@ -169,3 +187,21 @@ error[E0599]: no associated function or constant named `NOT_THERE` found for str
     |
 138 |     #[service_error(status = NOT_THERE, msg = "error")]
     |                              ^^^^^^^^^ associated function or constant not found in `ErrorStatus`
+
+error[E0308]: mismatched types
+   --> tests/ui/reject_service_error.rs:187:20
+    |
+187 | #[derive(Contract, ServiceError)]
+    |                    ^^^^^^^^^^^^
+    |                    |
+    |                    expected `ErrorStatus`, found fn item
+    |                    arguments to this function are incorrect
+    |
+    = note: expected struct `ErrorStatus`
+              found fn item `fn(_) -> std::result::Result<ErrorStatus, <ErrorStatus as TryFrom<_>>::Error> {<ErrorStatus as TryFrom<_>>::try_from}`
+note: associated function defined here
+   --> src/methods.rs
+    |
+    |   pub fn new(code: ErrorStatus, msg: impl Into<String>) -> Self {
+    |          ^^^
+    = note: this error originates in the derive macro `ServiceError` (in Nightly builds, run with -Z macro-backtrace for more info)

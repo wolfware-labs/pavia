@@ -4,11 +4,9 @@ use proc_macro_crate::crate_name;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
-use syn::meta::ParseNestedMeta;
-use syn::parse::ParseStream;
-use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Error, Fields, Ident, LitStr, Path, Token, Variant};
 
+use crate::attr::refuse_repeated;
 use crate::contract::Attrs;
 use crate::krate::server_root;
 
@@ -24,9 +22,10 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
   for attr in mappings(&input.attrs) {
     attr.parse_nested_meta(|meta| {
       if !meta.path.is_ident("server") {
-        return Err(unknown(&meta));
+        return Err(meta.error("expected `server`"));
       }
-      let path = unique(&meta, &explicit)?.parse::<LitStr>()?;
+      refuse_repeated(explicit.is_some(), &meta)?;
+      let path = meta.value()?.parse::<LitStr>()?;
       explicit = Some(path.parse()?);
       Ok(())
     })?;
@@ -52,24 +51,14 @@ fn mappings(attrs: &[Attribute]) -> impl Iterator<Item = &Attribute> {
   attrs.iter().filter(|attr| attr.path().is_ident("service_error"))
 }
 
-fn unknown(meta: &ParseNestedMeta<'_>) -> Error {
-  Error::new(meta.path.span(), "unknown service_error attribute")
-}
-
-fn unique<'a, T>(meta: &ParseNestedMeta<'a>, value: &Option<T>) -> syn::Result<ParseStream<'a>> {
-  if value.is_some() {
-    return Err(Error::new(meta.path.span(), "duplicate service_error attribute"));
-  }
-  meta.value()
-}
-
 fn mapping(variant: &Variant) -> syn::Result<(Ident, LitStr)> {
   let mut status = None;
   let mut msg = None;
   for attr in mappings(&variant.attrs) {
     attr.parse_nested_meta(|meta| {
       if meta.path.is_ident("status") {
-        let input = unique(&meta, &status)?;
+        refuse_repeated(status.is_some(), &meta)?;
+        let input = meta.value()?;
         let invalid = Error::new(input.span(), "expected a bare status identifier");
         let Ok(code) = input.parse::<Ident>() else {
           return Err(invalid);
@@ -79,9 +68,10 @@ fn mapping(variant: &Variant) -> syn::Result<(Ident, LitStr)> {
         }
         status = Some(code);
       } else if meta.path.is_ident("msg") {
-        msg = Some(unique(&meta, &msg)?.parse::<LitStr>()?);
+        refuse_repeated(msg.is_some(), &meta)?;
+        msg = Some(meta.value()?.parse::<LitStr>()?);
       } else {
-        return Err(unknown(&meta));
+        return Err(meta.error("expected `status` or `msg`"));
       }
       Ok(())
     })?;
@@ -97,7 +87,10 @@ fn arm(server: &Path, variant: &Variant) -> syn::Result<TokenStream> {
   let name = &variant.ident;
   for field in &variant.fields {
     if let Some(attr) = mappings(&field.attrs).next() {
-      return Err(Error::new_spanned(attr, "unknown service_error attribute"));
+      return Err(Error::new_spanned(
+        attr,
+        "`service_error` goes on the enum or a variant, not on a field",
+      ));
     }
   }
   if Attrs::parse(&variant.attrs)?.catch_all.is_some() {
