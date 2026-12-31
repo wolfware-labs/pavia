@@ -157,3 +157,6 @@ fn placeholders<'a>(msg: &LitStr, fields: &'a Fields) -> syn::Result<BTreeMap<St
   }
   Ok(used)
 }
+
+#[cfg(test)]
+mod tests;

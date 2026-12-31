@@ -195,10 +195,30 @@ fn client_registers_declarations_with_value_checks_and_no_handler() {
   };
   assert_eq!(companion.ident, "AlertsClient");
   assert!(matches!(companion.fields, Fields::Unit));
+  let mut methods = Vec::new();
+  for item in &file.items {
+    let Item::Impl(item) = item else { continue };
+    let Type::Path(target) = &*item.self_ty else { continue };
+    if last(&target.path) != "AlertsProxy" {
+      continue;
+    }
+    for member in &item.items {
+      if let ImplItem::Fn(method) = member {
+        methods.push(method.sig.ident.to_string());
+      }
+    }
+  }
+  methods.sort_unstable();
+  assert_eq!(methods, ["latest", "reset"]);
   let entries = batch(&file, "AlertsClient", Client);
   let [call, notify, upload] = entries.as_slice() else {
     panic!("expected a call, a notification and a stream")
   };
+  for entry in [call, notify] {
+    for stmt in &entry.stmts {
+      assert!(!matches!(stmt, Stmt::Item(Item::Fn(function)) if function.sig.ident == "__pavia_value"));
+    }
+  }
   let Stmt::Item(Item::Fn(check)) = &upload.stmts[0] else {
     panic!("expected a value check")
   };
