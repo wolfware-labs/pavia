@@ -244,6 +244,50 @@ fn writes_the_same_bytes_whatever_the_registration_order() {
 }
 
 #[test]
+fn service_method_order_does_not_change_the_manifest() {
+  #[service(rename = "order")]
+  trait Forward {
+    async fn system_notice(&self);
+    async fn r#type(&self);
+  }
+
+  #[service(rename = "order")]
+  trait Reverse {
+    async fn r#type(&self);
+    async fn system_notice(&self);
+  }
+
+  impl Forward for Example {
+    async fn system_notice(&self) {}
+    async fn r#type(&self) {}
+  }
+
+  impl Reverse for Example {
+    async fn system_notice(&self) {}
+    async fn r#type(&self) {}
+  }
+
+  let mut forward = Services::new();
+  let mut reverse = Services::new();
+  forward.add(ForwardService::new(Example)).unwrap();
+  reverse.add(ReverseService::new(Example)).unwrap();
+
+  let text = manifest::render(NAME, &forward).unwrap();
+  assert_eq!(text, manifest::render(NAME, &reverse).unwrap());
+  let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+  let service = &parsed["services"][0];
+  assert_eq!(service["name"], "order");
+  let methods = service["server_methods"].as_array().unwrap();
+  assert_eq!(methods.len(), 2);
+  assert_eq!(methods[0]["name"], "system_notice");
+  assert_eq!(methods[1]["name"], "type");
+  assert_eq!(
+    manifest::fingerprint(NAME, &forward).unwrap().bytes(),
+    manifest::fingerprint(NAME, &reverse).unwrap().bytes()
+  );
+}
+
+#[test]
 fn matches_the_services_and_types_of_the_spec_example() {
   let exported: serde_json::Value = serde_json::from_str(&fs::read_to_string(committed()).unwrap()).unwrap();
   let expected = json!({
