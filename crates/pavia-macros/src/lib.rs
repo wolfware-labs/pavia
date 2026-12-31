@@ -57,11 +57,13 @@ use syn::{DeriveInput, parse_macro_input};
 ///
 /// By default, `#[service]` and `#[client]` use the Rust trait name for the service and
 /// each Rust method name for its manifest entry. They keep case and underscores and
-/// strip the `r#` prefix from raw identifiers. Every service and method name, default
-/// or renamed, must match `[A-Za-z_][A-Za-z0-9_]*` and be at most 255 bytes, so rename
-/// any Rust identifier outside those limits. Use `#[service(rename = "chat")]` or
-/// `#[client(rename = "chat")]` to set the service name. A method named `system_notice`
-/// keeps that name unless you override it, for example with `#[pavia(rename = "systemNotice")]`.
+/// strip the `r#` prefix from raw identifiers. Every service, method and parameter name,
+/// default or renamed, must match `[A-Za-z_][A-Za-z0-9_]*` and be at most 255 bytes, so
+/// rename any Rust identifier outside those limits. Parameters have no rename attribute,
+/// so rename the Rust parameter to change its wire name (the identifier without `r#`).
+/// Use `#[service(rename = "chat")]` or `#[client(rename = "chat")]` to set the service
+/// name. A method named `system_notice` keeps that name unless you override it, for
+/// example with `#[pavia(rename = "systemNotice")]`.
 ///
 /// Use `#[pavia(idempotent)]` for a retryable call or `#[pavia(notify)]` for a
 /// notification without a return type or streams. Use `crate = "facade"` on the
