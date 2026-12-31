@@ -1104,8 +1104,8 @@ fn log_notification_status(c: &mut Criterion) {
     tracing::subscriber::with_default(capture, &mut notify);
     let text = String::from_utf8(std::mem::take(&mut *LOG.lock().unwrap())).unwrap();
     assert!(text.contains("bench/status"));
-    assert!(text.contains("code=InvalidArgument"));
-    assert!(text.contains(&format!("{}…", pavia_contract::manifest::escaped(&content))));
+    let expected = format!("{}…", pavia_contract::manifest::escaped(&content));
+    assert!(text.contains(&format!("code=InvalidArgument msg={expected:?}")), "{case}");
     assert!(!text.contains("private tail"));
     let sink = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
     let _guard = tracing::subscriber::set_default(sink);
