@@ -1,13 +1,13 @@
 error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
-  --> tests/ui/reject_service_error_seal.rs:17:18
+  --> tests/ui/reject_service_error_seal.rs:16:18
    |
-17 | impl Context for Local {
+16 | impl Context for Local {
    |                  ^^^^^ unsatisfied trait bound
    |
 help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
-  --> tests/ui/reject_service_error_seal.rs:9:1
+  --> tests/ui/reject_service_error_seal.rs:8:1
    |
- 9 | struct Local;
+ 8 | struct Local;
    | ^^^^^^^^^^^^
 help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
   --> src/service.rs
@@ -35,15 +35,15 @@ note: required by a bound in `pavia_server::__private::Context`
              pavia_server::service::Yields<T>
 
 error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
-  --> tests/ui/reject_service_error_seal.rs:23:16
+  --> tests/ui/reject_service_error_seal.rs:22:16
    |
-23 | impl Input for Local {
+22 | impl Input for Local {
    |                ^^^^^ unsatisfied trait bound
    |
 help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
-  --> tests/ui/reject_service_error_seal.rs:9:1
+  --> tests/ui/reject_service_error_seal.rs:8:1
    |
- 9 | struct Local;
+ 8 | struct Local;
    | ^^^^^^^^^^^^
 help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
   --> src/service.rs
@@ -71,15 +71,15 @@ note: required by a bound in `pavia_server::__private::Input`
              pavia_server::service::Yields<T>
 
 error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
-  --> tests/ui/reject_service_error_seal.rs:31:17
+  --> tests/ui/reject_service_error_seal.rs:30:17
    |
-31 | impl Output for Local {
+30 | impl Output for Local {
    |                 ^^^^^ unsatisfied trait bound
    |
 help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
-  --> tests/ui/reject_service_error_seal.rs:9:1
+  --> tests/ui/reject_service_error_seal.rs:8:1
    |
- 9 | struct Local;
+ 8 | struct Local;
    | ^^^^^^^^^^^^
 help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
   --> src/service.rs

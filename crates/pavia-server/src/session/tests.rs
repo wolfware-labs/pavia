@@ -5639,7 +5639,7 @@ async fn cuts_and_escapes_a_notification_status_without_replying() {
   const PREFIX: &str = "public\"\nnext\u{1b}";
   const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
   let handler = Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+    let code = ErrorStatus::INVALID_ARGUMENT;
     let msg = format!("{PREFIX}{}private tail", "x".repeat(LIMIT));
     Err(StatusError::new(code, msg).without_detail().into())
   });
