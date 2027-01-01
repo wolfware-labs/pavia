@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import * as checker from "./conformance.mjs";
@@ -288,4 +290,55 @@ test("only canonical claims and the exact generated subsection match", () => {
     good.replace("## Install", ""), good.replace("## Conformance", "## Other"),
   ]) assert.throws(() => checker.checkConformance(result, claims, bad));
   checker.checkConformance(result, claims, good.replace("Legend", "```\n### Recorded cases\n```\nNew prose") + "After\n");
+});
+
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), "conformance test "));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  return dir;
+}
+
+test("server records every applicable script over a real socket", (t) => {
+  const path = join(scratch(t), "server.json");
+  const target = ["conformance", "record_scripts"];
+  const result = spawnSync("cargo", ["test", "--locked", "-p", "pavia-server", "--test", ...target, "--", "--exact"], {
+    cwd: root, encoding: "utf8", env: { ...process.env, PAVIA_CONFORMANCE_SERVER: path },
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /1 passed; 0 failed/);
+  const { cases } = checker.readReport(path);
+  const { groups, levels } = checker.sources();
+  const { server } = checker.expectedCases(groups, levels);
+  assert.deepEqual(cases.map((r) => r.id).sort(), [...server.keys()].sort());
+  for (const row of cases) {
+    assert.equal(row.codec, server.get(row.id).codec);
+    assert.equal(row.binding, "ws");
+    assert.ok(["passed", "failed"].includes(row.status));
+  }
+});
+
+function requireServerCases(level, outcomes) {
+  const { groups, levels } = checker.sources();
+  const { server } = checker.expectedCases(groups, levels);
+  for (const [name, terminal] of Object.entries(outcomes)) {
+    const id = serverId("server-" + name);
+    const item = server.get(id);
+    assert.ok(item?.levels.includes(level), id);
+    assert.equal(item.codec, "cbor");
+    const replies = item.steps.filter((s) => s.expect || s.expect_close);
+    const last = replies.at(-1);
+    assert.equal(last?.expect?.name ?? last?.expect_close?.code, terminal, id);
+  }
+}
+
+test("server Core cases", () => {
+  requireServerCases("Core", { unary: "RESULT", notification: "RESULT", close: "NORMAL" });
+});
+
+test("server Streaming cases", () => {
+  requireServerCases("Streaming", { pair: "END", upload: "RESULT", echo: "END", cancel: "RESULT", deadline: "ERROR" });
+});
+
+test("server reverse cases", () => {
+  requireServerCases("Server calls", { confirm: "RESULT", "confirm-error": "ERROR" });
 });
