@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -376,4 +376,87 @@ test("browser inventory labels every project and covers all three levels", (t) =
     assert.deepEqual(cases.find((row) => row.id === "ask")?.levels, ["Core", "Server calls"]);
     assert.equal(cases.filter((row) => row.levels.includes("Streaming")).length, 5);
   }
+});
+
+test("CI wiring runs the complete check in ts-e2e and validates script levels in vectors", () => {
+  const ci = read(".github/workflows/ci.yml");
+  const job = (name) => ci.split("\n  " + name + ":\n")[1].split(/\n  [a-z][\w-]*:\n/)[0];
+  for (const name of ["rust", "typescript", "vectors", "ts-integration", "ts-e2e"]) {
+    assert.match(job(name), /contents: read/);
+  }
+  const e2e = job("ts-e2e");
+  assert.match(e2e, /shared-key: ts-e2e\n/);
+  assert.match(job("ts-integration"), /shared-key: ts-peer\n/);
+  assert.match(job("vectors"), /bash scripts\/test-script-levels.sh --ci/);
+  assert.match(e2e, /node --test scripts\/conformance.test.mjs/);
+  assert.match(e2e, /bash scripts\/check-conformance.sh "\$EVIDENCE"/);
+  assert.match(e2e, /stats.expected !== 21 \|\| stats.unexpected !== 0 \|\| stats.flaky !== 0 \|\| stats.skipped !== 0/);
+  assert.match(e2e, /if: failure\(\)[\s\S]+test-results\//);
+});
+
+test("fresh run isolates each runner and stops on missing output or a failed command", (t) => {
+  const work = scratch(t);
+  const log = join(work, "log");
+  const script = join(root, "scripts/check-conformance.sh");
+  const stub = `#!/usr/bin/env bash
+set -euo pipefail
+case "\${0##*/}:$*" in
+  "cargo:test --locked -p pavia-server --test conformance record_scripts -- --exact")
+    out=$PAVIA_CONFORMANCE_SERVER ;;
+  "corepack:pnpm exec vitest run packages/client/test/conformance.test.ts --reporter=json --outputFile="*)
+    out=\${!#}
+    out=\${out#--outputFile=} ;;
+  "corepack:pnpm exec playwright test --list --reporter=json"|"corepack:pnpm run e2e --reporter=list,json")
+    out=$PLAYWRIGHT_JSON_OUTPUT_FILE ;;
+  "node:scripts/conformance.mjs "*)
+    echo check >> "$LOG"
+    exit 0 ;;
+  *) exit 77 ;;
+esac
+name=\${out##*/}
+echo "$name" >> "$LOG"
+if [[ $name != "$OMIT" ]]; then echo '{}' > "$out"; fi
+if [[ $name == "$FAIL" ]]; then exit 8; fi
+`;
+  for (const cmd of ["cargo", "corepack", "node"]) writeFileSync(join(work, cmd), stub, { mode: 0o755 });
+  const run = (args, env = {}) => {
+    writeFileSync(log, "");
+    const result = spawnSync("bash", [script, ...args], {
+      cwd: root, encoding: "utf8",
+      env: { ...process.env, PATH: work + ":" + process.env.PATH, LOG: log, OMIT: "", FAIL: "", ...env },
+    });
+    return { ...result, log: readFileSync(log, "utf8") };
+  };
+  const path = join(work, "first run");
+  const first = run([path]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.log, "server.json\nclient.json\nbrowser-list.json\nbrowser.json\ncheck\n");
+  for (const file of ["server", "client", "browser-list", "browser"]) {
+    assert.deepEqual(checker.readReport(join(path, file + ".json")), {});
+  }
+  const link = join(work, "link");
+  symlinkSync(join(work, "missing"), link);
+  for (const args of [[], [""], ["relative"], [path], [link], [path + "/child", "extra"], [link + "/child"]]) {
+    const bad = run(args);
+    assert.notEqual(bad.status, 0);
+    assert.equal(bad.log, "");
+  }
+  for (const failure of ["OMIT", "FAIL"]) {
+    for (const file of ["server", "client", "browser-list", "browser"]) {
+      const bad = run([join(work, failure + file)], { [failure]: file + ".json" });
+      assert.notEqual(bad.status, 0);
+      assert.ok(bad.log.endsWith(file + ".json\n"));
+    }
+  }
+});
+
+test("README section agrees with the committed claims and rejects missing inputs", () => {
+  const result = evaluate(fixture());
+  assert.throws(() => checker.checkConformance(result, undefined, page(matrix(result))));
+  assert.throws(() => checker.checkConformance(result, result.claims, "## Conformance\n\nProse\n\n## Layout\n"));
+  const readme = read("README.md");
+  assert.match(readme, /^### Recorded cases$/m);
+  assert.match(readme, /conformance\/known-failures\.json/);
+  const claims = JSON.parse(read("conformance/claims.json"));
+  assert.equal((readme.split("### Recorded cases\n")[1].split("\n#")[0].match(/\| Pass<br>/g) ?? []).length, claims.cells.length);
 });
