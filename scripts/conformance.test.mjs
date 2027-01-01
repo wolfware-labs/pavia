@@ -1,0 +1,291 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import * as checker from "./conformance.mjs";
+
+const root = join(import.meta.dirname, "..");
+const read = (path) => readFileSync(join(root, path), "utf8");
+const schema = JSON.parse(read("vectors/schema/scripts.schema.json"));
+const levels = schema.$defs.case.properties.levels.items.enum;
+const json = (value) => JSON.stringify(value, null, 2) + "\n";
+const engines = ["chromium", "firefox", "webkit"];
+const cbor = { binding: "ws", codec: "cbor" };
+const core = { ...cbor, levels: ["Core"] };
+const multi = { ...cbor, levels: ["Streaming", "Server calls"] };
+const terminal = [{ expect_close: { code: "NORMAL", within_ms: 100 } }];
+const clientId = (id) => "scripts/client.json#" + id;
+const serverId = (id) => "scripts/server.json#" + id;
+
+function specLevels(text) {
+  const block = /^### 17\.1 .+\n([\s\S]+?)^### 17\.2 /m.exec(text)?.[1];
+  assert.ok(block, "missing 17.1");
+  const [header, divider, ...rows] = block.trim().split("\n").filter((line) => line.startsWith("|"));
+  assert.equal(header, "| Level | Includes |");
+  assert.equal(divider, "|---|---|");
+  return rows.map((row) => {
+    const [, level, includes] = row.match(/^\| \*\*([^*]+)\*\* \| ([^|]+) \|$/u) ?? [];
+    assert.ok(level, row);
+    const sections = [];
+    const rest = includes.replace(/\u00a7(\d+)(?:\.(\d+))?(?:-(\d+)\.(\d+))?/gu, (_, major, start, endMajor, end) => {
+      if (!end) sections.push(start ? major + "." + start : major);
+      else {
+        assert.equal(major, endMajor);
+        assert.ok(Number(start) <= Number(end));
+        for (let i = Number(start); i <= Number(end); i++) sections.push(major + "." + i);
+      }
+      return "@";
+    });
+    assert.doesNotMatch(rest, /\u00a7|@[-–.\d]/u);
+    assert.equal(new Set(sections).size, sections.length);
+    return { level, sections };
+  });
+}
+
+function compareSpec(spec, names, table) {
+  const fromSpec = specLevels(spec);
+  const expected = fromSpec.map((row) => row.level);
+  assert.equal(new Set(expected).size, expected.length);
+  assert.deepEqual(names.toSorted(), expected.toSorted());
+  assert.deepEqual(table.levels.map((row) => row.level), expected);
+  for (const [i, { sections }] of table.levels.entries()) {
+    assert.deepEqual(sections.map((item) => item.section), fromSpec[i].sections);
+    for (const { issue } of sections) assert.ok(Number.isSafeInteger(issue) && issue > 0);
+  }
+}
+
+test("level enum and section owners match the protocol table both ways", () => {
+  const spec = read("spec/pavia-protocol.md");
+  const file = "conformance/sections.json";
+  const table = JSON.parse(read(file));
+  compareSpec(spec, levels, table);
+  assert.throws(() => compareSpec(spec, levels.slice(1), table));
+  assert.throws(() => compareSpec(spec, [...levels, "Extra"], table));
+  for (const change of [
+    (rows) => rows.pop(),
+    (rows) => rows.push(rows[0]),
+    (rows) => rows[0].sections.shift(),
+    (rows) => rows[0].sections.push({ section: "7.11", issue: 1 }),
+    (rows) => delete rows[0].sections[0].issue,
+  ]) {
+    const copy = structuredClone(table);
+    change(copy.levels);
+    assert.throws(() => compareSpec(spec, levels, copy));
+  }
+  assert.throws(() => compareSpec(spec.replace("\u00a77.1-7.4", "\u00a77.1-8.4"), levels, table));
+});
+
+function clientReport(ids) {
+  const assertions = ["are found", ...ids].map((title) => ({
+    title, ancestorTitles: ["client scripts"], status: "passed", failureMessages: [],
+  }));
+  assertions.push({ ...assertions[1], ancestorTitles: ["calls in client scripts"] });
+  return {
+    success: true, numTotalTests: assertions.length, numPassedTests: assertions.length,
+    numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+    testResults: [{
+      name: join(root, "clients/typescript/packages/client/test/conformance.test.ts"),
+      status: "passed", assertionResults: assertions,
+    }],
+  };
+}
+
+function browserReport(list) {
+  const specs = [core, multi].map(({ levels }, index) => ({
+    title: "case " + index, file: "test.e2e.ts", ok: true,
+    tests: engines.map((projectName) => ({
+      projectName, projectId: projectName, expectedStatus: "passed",
+      annotations: [
+        { type: "case", description: "case-" + index }, { type: "binding", description: "ws" },
+        { type: "codec", description: "cbor" }, ...levels.map((description) => ({ type: "level", description })),
+      ],
+      status: list ? "skipped" : "expected",
+      results: list ? [] : [{ status: "passed", retry: 0, errors: [] }],
+    })),
+  }));
+  return {
+    suites: [{ specs: [], suites: [{ specs }] }], errors: [],
+    stats: { expected: list ? 0 : 6, skipped: list ? 6 : 0, unexpected: 0, flaky: 0 },
+  };
+}
+
+function fixture() {
+  const groups = {
+    "server.json": { group: "server", cases: [
+      { ...core, binding: "any", id: "ping", spec: ["7.1"], steps: terminal },
+      { ...multi, id: "reverse", spec: ["8.8"], steps: terminal },
+    ] },
+    "client.json": { group: "client", runner: "client", cases: [
+      { ...core, id: "close", spec: ["7.10"], steps: terminal },
+      { ...multi, id: "stream", spec: ["8.8"], steps: terminal },
+      { ...core, codec: "json", id: "json", spec: ["7.6"], steps: terminal },
+    ] },
+  };
+  const sections = { version: 1, levels: levels.map((level, i) => ({
+    level, sections: [
+      [{ section: "7.1", issue: 27 }, { section: "7.6", issue: 114 }, { section: "7.10", issue: 29 }],
+      [], [{ section: "8.8", issue: 57 }],
+    ][i] ?? [],
+  })) };
+  return structuredClone({
+    levels, sections, groups, known: json({ version: 1, failures: [] }),
+    server: { version: 1, cases: ["ping", "reverse"].map((id) => ({ id: serverId(id), ...cbor, status: "passed" })) },
+    client: clientReport(["close", "stream", "json"].map(clientId)),
+    list: browserReport(true), browser: browserReport(false),
+  });
+}
+
+function failed() {
+  const data = fixture();
+  const failure = { id: serverId("ping"), step: 1, verb: "expect_close", cause: "still open after 100 ms", issue: 43 };
+  data.known = json({ version: 1, failures: [failure] });
+  Object.assign(data.server.cases[0], { status: "failed", step: failure.step, verb: failure.verb, message: failure.cause });
+  return data;
+}
+
+const { evaluate } = checker;
+const page = (matrix) => "# Project\n\n## Conformance\n\nLegend\n\n" + matrix + "## Install\n";
+const matrix = (result) => checker.renderMatrix(result, result.claims);
+
+test("one complete run, exact axes, overlapping tags and no double counting", () => {
+  const result = evaluate(fixture());
+  assert.equal(result.records.length, 11);
+  assert.equal(result.cells.length, 12);
+  const { cells } = JSON.parse(result.claims);
+  assert.equal(cells.length, 6);
+  assert.ok(cells.every((cell) => cell.codec === "cbor" && cell.binding === "ws"));
+  assert.equal(cells.filter((cell) => cell.implementation === "rust-server").length, 3);
+  const md = matrix(result);
+  assert.match(md, /7\.6.*#114/);
+  assert.match(md, /No direct numbered references/);
+  assert.doesNotThrow(() => checker.checkConformance(result, result.claims, page(md)));
+  const client = result.cells.find((row) => row.implementation === "typescript-client" && row.level === "Core" && row.codec === "cbor");
+  assert.deepEqual(client.uncovered.map((s) => s.section), ["7.1", "7.6"]);
+  assert.equal(client.applicable, 4);
+  assert.equal(client.passed, 4);
+});
+
+test("claim comparison rejects both differences, including failed and empty cells", () => {
+  const result = evaluate(fixture());
+  const bad = evaluate(failed());
+  assert.equal(JSON.parse(bad.claims).cells.length, 3);
+  assert.match(matrix(bad), /#43/);
+  assert.doesNotMatch(matrix(bad), /still open/);
+  assert.doesNotThrow(() => checker.checkConformance(bad, bad.claims, page(matrix(bad))));
+  assert.throws(() => checker.checkConformance(bad, result.claims, page(matrix(result))), /claimed.*rust-server.*Core/);
+  assert.throws(() => checker.checkConformance(result, bad.claims, page(matrix(bad))), /unclaimed.*rust-server/);
+  const wrong = JSON.parse(result.claims);
+  wrong.cells[0].codec = "json";
+  assert.throws(() => checker.checkConformance(result, json(wrong), page(matrix(result))), /claimed.*json[\s\S]*unclaimed.*cbor/);
+  const changed = failed();
+  changed.known = changed.known.replace("43", "88");
+  assert.equal(matrix(evaluate(changed)), matrix(bad).replaceAll("43", "88"));
+  const empty = fixture();
+  empty.groups["server.json"].cases.pop();
+  empty.server.cases.pop();
+  const sparse = evaluate(empty);
+  assert.throws(() => checker.checkConformance(sparse, result.claims, page(matrix(result))), /claimed.*Streaming/);
+  assert.ok(sparse.cells.some((row) => row.applicable === 0 && row.uncovered.some((s) => s.section === "8.8")));
+});
+
+test("reconcile the full failure set before showing reasons", () => {
+  for (const mutate of [
+    (f) => f.pop(), (f) => f.push(f[0]), (f) => f[0].id = serverId("reverse"),
+    (f) => f[0].step++, (f) => f[0].verb = "send", (f) => f[0].cause += "!",
+    (f) => f[0].issue = 0, (f) => f[0].issue = true, (f) => f[0].other = 0,
+  ]) {
+    const input = failed();
+    const known = JSON.parse(input.known);
+    mutate(known.failures);
+    input.known = json(known);
+    assert.throws(() => evaluate(input));
+  }
+  for (const known of [undefined, "{", failed().known.trim(), failed().known.replace('"version": 1', '"version": 2')]) {
+    assert.throws(() => evaluate({ ...failed(), known }));
+  }
+  assert.throws(() => evaluate({ ...failed(), server: fixture().server }));
+});
+
+test("reject malformed, stale, missing or duplicate script records", () => {
+  for (const mutate of [
+    (d) => d.groups["client.json"].cases[0].id = "ping",
+    (d) => d.groups["server.json"].runner = null,
+    (d) => d.groups["server.json"].cases[0].levels = ["core"],
+    (d) => d.groups["server.json"].cases[0].levels = ["Core", "Core"],
+    (d) => d.groups["server.json"].cases[0].codec = "other",
+    (d) => d.groups["server.json"].cases[0].binding = null,
+    (d) => d.sections.levels[0].sections[0].issue = false,
+    (d) => d.server.cases[0].codec = "json",
+    (d) => d.server.cases[0].status = "skipped",
+    (d) => d.server.cases[0].extra = 0,
+    (d) => d.server.cases.pop(),
+    (d) => d.server.cases[1].id = serverId("ping"),
+    (d) => d.server.cases[0].id = clientId("close"),
+    (d) => d.client.success = false,
+    (d) => d.client.testResults[0].name += ".bak",
+    (d) => d.client.testResults[0].assertionResults[1].title = "are found",
+    (d) => d.client.testResults[0].assertionResults[1].status = "pending",
+    (d) => d.client.numTotalTests = true,
+    (d) => d.client.testResults[0].assertionResults[2].title = clientId("close"),
+  ]) {
+    const data = fixture();
+    mutate(data);
+    assert.throws(() => evaluate(data), String(mutate));
+  }
+});
+
+test("outside the report scope does not mean passed", () => {
+  const data = fixture();
+  data.groups["server.json"].runner = "server";
+  const cases = data.groups["server.json"].cases;
+  cases.push({ ...cases[0], binding: "wt", id: "future" }, { ...cases[0], levels: ["Resumption"], id: "resume" });
+  cases[1].levels = ["Server calls", "Streaming", "Resumption"];
+  const result = evaluate(data);
+  assert.equal(result.outside.length, 2);
+  assert.equal(result.claims, evaluate(fixture()).claims);
+});
+
+test("browser discovery, identity and attempts must agree on every engine", () => {
+  for (const mutate of [
+    (t) => t.pop(), (t) => t[1].projectName = "chromium", (t) => t[0].status = "flaky",
+    (t) => t[0].expectedStatus = "failed", (t) => t[0].results.push(t[0].results[0]),
+    (t) => t[0].results[0].retry++, (t) => t[0].results[0].errors.push({}),
+    (t) => t[1].annotations.pop(), (t) => t[1].annotations[2].description = "json",
+    (t) => t.forEach((row) => row.annotations[0].description = "other"),
+    (t) => t[1].annotations.push(t[1].annotations[0]),
+  ]) {
+    const data = fixture();
+    mutate(data.browser.suites[0].suites[0].specs[0].tests);
+    assert.throws(() => evaluate(data), String(mutate));
+  }
+  for (const mutate of [
+    (d) => d.browser = d.list, (d) => d.browser.stats.expected--, (d) => d.browser.errors.push({}),
+    (d) => d.browser.suites[0].suites[0].specs.pop(),
+    (d) => d.list.suites[0].suites[0].specs[0].title += "!",
+    (d) => d.list.suites[0].suites[0].specs[0].tests.pop(),
+  ]) {
+    const data = fixture();
+    mutate(data);
+    assert.throws(() => evaluate(data), String(mutate));
+  }
+});
+
+test("only canonical claims and the exact generated subsection match", () => {
+  const result = evaluate(fixture());
+  const { claims } = result;
+  const md = matrix(result);
+  assert.match(md, /^### Recorded cases/);
+  const good = page(md);
+  for (const bad of [
+    claims.trim(), claims.replace('"version": 1', '"version": 1, "version": 1'),
+    claims.replace('"version": 1', '"version": 2'), claims.replace("Core", "__proto__"),
+    claims.replace("binding", "extra"), claims.replace("ws", "wt"),
+    json({ version: 1, cells: JSON.parse(claims).cells.reverse() }),
+    json({ version: 1, cells: [...JSON.parse(claims).cells, JSON.parse(claims).cells[0]] }),
+  ]) assert.throws(() => checker.checkConformance(result, bad, good));
+  for (const bad of [
+    good + good, page(md + md), page(""), good.replace("Pass", ""), good.replace("#114", "#1"),
+    good.replace("## Install", ""), good.replace("## Conformance", "## Other"),
+  ]) assert.throws(() => checker.checkConformance(result, claims, bad));
+  checker.checkConformance(result, claims, good.replace("Legend", "```\n### Recorded cases\n```\nNew prose") + "After\n");
+});
