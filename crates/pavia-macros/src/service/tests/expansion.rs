@@ -175,9 +175,8 @@ fn server_keeps_the_trait_and_derives_the_argument_contract_without_shadowing() 
   }
 }
 
-#[test]
-fn client_registers_declarations_with_value_checks_and_no_handler() {
-  let file = expand(
+fn alerts() -> syn::File {
+  expand(
     Client,
     quote! {
       #[pavia(docs)]
@@ -189,12 +188,12 @@ fn client_registers_declarations_with_value_checks_and_no_handler() {
         fn upload(#[pavia(accepts)] stream: Accepts<u8>) -> u64;
       }
     },
-  );
-  let Item::Struct(companion) = &file.items[0] else {
-    panic!("expected a client declaration")
-  };
-  assert_eq!(companion.ident, "AlertsClient");
-  assert!(matches!(companion.fields, Fields::Unit));
+  )
+}
+
+#[test]
+fn alerts_proxy_includes_calls_and_notifications_but_skips_streams() {
+  let file = alerts();
   let mut methods = Vec::new();
   for item in &file.items {
     let Item::Impl(item) = item else { continue };
@@ -210,14 +209,27 @@ fn client_registers_declarations_with_value_checks_and_no_handler() {
   }
   methods.sort_unstable();
   assert_eq!(methods, ["latest", "reset"]);
+}
+
+#[test]
+fn client_registers_declarations_with_value_checks_and_no_handler() {
+  let file = alerts();
+  let Item::Struct(companion) = &file.items[0] else {
+    panic!("expected a client declaration")
+  };
+  assert_eq!(companion.ident, "AlertsClient");
+  assert!(matches!(companion.fields, Fields::Unit));
   let entries = batch(&file, "AlertsClient", Client);
   let [call, notify, upload] = entries.as_slice() else {
     panic!("expected a call, a notification and a stream")
   };
   for entry in [call, notify] {
-    for stmt in &entry.stmts {
-      assert!(!matches!(stmt, Stmt::Item(Item::Fn(function)) if function.sig.ident == "__pavia_value"));
-    }
+    assert!(
+      !entry
+        .stmts
+        .iter()
+        .any(|stmt| matches!(stmt, Stmt::Item(Item::Fn(f)) if f.sig.ident == "__pavia_value"))
+    );
   }
   let Stmt::Item(Item::Fn(check)) = &upload.stmts[0] else {
     panic!("expected a value check")
