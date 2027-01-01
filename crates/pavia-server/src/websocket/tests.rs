@@ -956,6 +956,8 @@ async fn answers_a_matching_if_none_match_with_304() {
   let tag = etag(&manifest);
   for values in [
     vec![tag.clone()],
+    vec![format!("{tag}, {tag}")],
+    vec![tag.clone(), tag.clone()],
     vec![format!("\"x\", \t{tag}\t , \"y\"")],
     vec!["\"x\"".to_string(), tag.clone()],
     vec![format!("W/{tag}")],
