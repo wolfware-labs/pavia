@@ -17,6 +17,8 @@ Dependencies between issues are GitHub relationships, not text: a capability lis
   `cargo test --workspace --locked`, `scripts/check-deps.sh` and `bash scripts/check-public-api.sh`.
   The [public API guide](docs/design/public-api.md) lists the pinned tools and explains when to use
   `PAVIA_UPDATE_PUBLIC_API=1`.
+- From the repository root, run `bash scripts/test-script-levels.sh` and `node --test scripts/conformance.test.mjs`.
+  See [Conformance](README.md#conformance) for the full `bash scripts/check-conformance.sh` run and its prerequisites.
 - Use the compiler pinned in `rust-toolchain.toml` so trybuild renders diagnostics exactly as they appear in the snapshots.
 - In `clients/typescript`, run `pnpm typecheck`, `pnpm lint`, `pnpm test` and `node check-typescript-api.mjs`.
   The pnpm scripts need the pnpm setup below. `node check-typescript-api.mjs` runs on Linux and Windows.

@@ -394,6 +394,30 @@ test("CI wiring runs the complete check in ts-e2e and validates script levels in
   assert.match(e2e, /if: failure\(\)[\s\S]+test-results\//);
 });
 
+test("fresh run help goes to stderr without starting a runner", (t) => {
+  const cwd = scratch(t);
+  for (const name of ["check-conformance", "test-script-levels"]) {
+    for (const flag of ["-h", "--help"]) {
+      const help = spawnSync("bash", [join(root, "scripts", name + ".sh"), flag], { cwd, encoding: "utf8" });
+      assert.equal(help.status, 0, help.stderr);
+      assert.equal(help.stdout, "");
+      assert.ok(help.stderr.startsWith("usage: scripts/" + name + ".sh "));
+    }
+  }
+});
+
+test("fresh run of the script level checks locates the repository from another directory", (t) => {
+  const cwd = scratch(t);
+  const script = join(root, "scripts/test-script-levels.sh");
+  writeFileSync(join(cwd, "uvx"), "#!/usr/bin/env bash\npwd\nexit 42\n", { mode: 0o755 });
+  const run = spawnSync("bash", [script], {
+    cwd, encoding: "utf8", env: { ...process.env, PATH: cwd + ":" + process.env.PATH },
+  });
+  assert.equal(run.status, 42);
+  assert.equal(run.stdout.trim(), root);
+  assert.match(run.stderr, /^test-script-levels: /);
+});
+
 test("fresh run isolates each runner and stops on missing output or a failed command", (t) => {
   const work = scratch(t);
   const log = join(work, "log");
@@ -446,6 +470,10 @@ if [[ $name == "$FAIL" ]]; then exit 8; fi
       const bad = run([join(work, failure + file)], { [failure]: file + ".json" });
       assert.notEqual(bad.status, 0);
       assert.ok(bad.log.endsWith(file + ".json\n"));
+      if (failure === "OMIT") {
+        assert.equal(bad.status, 1);
+        assert.match(bad.stderr, /^check-conformance: missing or invalid report:/);
+      }
     }
   }
 });
