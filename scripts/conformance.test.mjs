@@ -242,9 +242,30 @@ test("outside the report scope does not mean passed", () => {
   const cases = data.groups["server.json"].cases;
   cases.push({ ...cases[0], binding: "wt", id: "future" }, { ...cases[0], levels: ["Resumption"], id: "resume" });
   cases[1].levels = ["Server calls", "Streaming", "Resumption"];
+  const clients = data.groups["client.json"].cases;
+  clients.push(
+    { ...clients[0], levels: ["Resumption"], id: "client-resume" },
+    { ...clients[0], binding: "wt", id: "client-future" },
+  );
+  const ids = clients.map(({ id }) => clientId(id));
+  data.client = clientReport(ids);
   const result = evaluate(data);
-  assert.equal(result.outside.length, 2);
-  assert.equal(result.claims, evaluate(fixture()).claims);
+  assert.deepEqual(result.outside, [
+    serverId("future"), serverId("resume"), clientId("client-resume"), clientId("client-future"),
+  ]);
+  const baseline = evaluate(fixture());
+  assert.equal(result.claims, baseline.claims);
+  assert.deepEqual(result.cells, baseline.cells);
+  assert.ok(result.records.every(({ id }) => !result.outside.includes(id)));
+  for (const id of [clientId("client-resume"), clientId("client-future")]) {
+    const missing = clientReport(ids.filter((title) => title !== id));
+    assert.throws(() => evaluate({ ...data, client: missing }), /missing client result/);
+    const failed = clientReport(ids);
+    failed.testResults[0].assertionResults.find((row) => row.title === id).status = "failed";
+    assert.throws(() => evaluate({ ...data, client: failed }), /invalid Vitest result/);
+  }
+  const wrongRunner = clientReport([...ids, serverId("future")]);
+  assert.throws(() => evaluate({ ...data, client: wrongRunner }), /unknown client result/);
 });
 
 test("browser discovery, identity and attempts must agree on every engine", () => {
@@ -297,6 +318,22 @@ function scratch(t) {
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   return dir;
 }
+
+test("conformance CLI reports a missing directory in one line", (t) => {
+  const dir = join(scratch(t), "missing");
+  const cli = join(root, "scripts/conformance.mjs");
+  const run = spawnSync(process.execPath, [cli, dir], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^[^\n]*ENOENT[^\n]*server\.json[^\n]*\n$/);
+});
+
+test("conformance CLI checks arguments without import.meta.main", (t) => {
+  const cli = join(scratch(t), "conformance.mjs");
+  writeFileSync(cli, "delete import.meta.main;\n" + read("scripts/conformance.mjs"));
+  const run = spawnSync(process.execPath, [cli, "relative"], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^usage: node scripts\/conformance\.mjs /);
+});
 
 test("server records every applicable script over a real socket", (t) => {
   const path = join(scratch(t), "server.json");
@@ -357,9 +394,9 @@ test("client records count the direct suite once despite additional API assertio
   pnpm(ts, ["vitest", "run", "packages/client/test/conformance.test.ts", "--reporter=json", "--outputFile=" + output]);
   const report = checker.readReport(output);
   const { groups, levels } = checker.sources();
-  const { client } = checker.expectedCases(groups, levels);
-  const records = checker.clientResults(report, client);
-  assert.equal(records.length, client.size);
+  const inventory = checker.expectedCases(groups, levels);
+  const records = checker.clientResults(report, inventory);
+  assert.equal(records.length, inventory.client.size);
   assert.ok(report.numPassedTests > records.length + 1);
   assert.equal(records.filter((row) => row.id === clientId("client-call-json")).length, 1);
 });

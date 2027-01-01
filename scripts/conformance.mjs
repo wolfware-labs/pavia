@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const root = join(import.meta.dirname, "..");
 const implementations = ["rust-server", "typescript-client"];
@@ -54,7 +55,7 @@ function checkAxes({ levels, binding, codec }, domain, id) {
 }
 
 export function expectedCases(groups, levels) {
-  const inventory = { server: new Map(), client: new Map(), outside: [] };
+  const inventory = { server: new Map(), client: new Map(), outside: new Map() };
   const ids = new Set();
   for (const [file, group] of Object.entries(groups)) {
     const runner = Object.hasOwn(group, "runner") ? group.runner : "server";
@@ -68,7 +69,7 @@ export function expectedCases(groups, levels) {
       requireRule(Array.isArray(item.spec) && item.spec.length && item.spec.every(text) &&
         Array.isArray(item.steps) && item.steps.length, "missing spec or steps on " + id);
       if (item.binding === "wt" || !item.levels.some((tag) => reportLevels.includes(tag))) {
-        inventory.outside.push(id);
+        inventory.outside.set(id, runner);
       } else {
         inventory[runner].set(id, { ...item, id, binding: "ws" });
       }
@@ -125,7 +126,7 @@ function serverResults(report, expected, source) {
   return records;
 }
 
-export function clientResults(report, expected) {
+export function clientResults(report, { client: expected, outside }) {
   const file = report.testResults[0];
   requireRule(report.success === true && report.testResults.length === 1 &&
     file.name === join(root, "clients/typescript/packages/client/test/conformance.test.ts") && file.status === "passed",
@@ -142,6 +143,9 @@ export function clientResults(report, expected) {
   }
   const actual = indexBy(direct, (row) => row.title, "client result");
   requireRule(actual.delete("are found"), "missing client discovery assertion");
+  for (const [id, runner] of outside) {
+    if (runner === "client") requireRule(actual.delete(id), "missing client result " + id);
+  }
   compare(expected, actual, "missing client result", "unknown client result");
   return Array.from(expected.values(), (item) => record(item, "client", "passed"));
 }
@@ -255,10 +259,11 @@ export function evaluate({ levels, sections, groups, known, server, client, list
   compare(new Set(discovered.map(identity)), new Set(executed.map(identity)), "missing browser test", "unknown browser test");
   const records = [
     ...serverResults(server, inventory.server, known),
-    ...clientResults(client, inventory.client),
+    ...clientResults(client, inventory),
     ...executed,
   ];
-  return { records, outside: inventory.outside, ...passingCells(records, inventory, sectionIndex(sections, levels)) };
+  const outside = [...inventory.outside.keys()];
+  return { records, outside, ...passingCells(records, inventory, sectionIndex(sections, levels)) };
 }
 
 function claimIndex(source, cells) {
@@ -373,4 +378,12 @@ function main(dir) {
   checkConformance(result, read(join(root, "conformance/claims.json")), read(join(root, "README.md")));
 }
 
-if (import.meta.main) main(process.argv[2]);
+if (import.meta.main ?? (process.argv[1] === fileURLToPath(import.meta.url))) {
+  try {
+    main(process.argv[2]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message.replace(/[\r\n]+/g, "; "));
+    process.exitCode = 1;
+  }
+}
