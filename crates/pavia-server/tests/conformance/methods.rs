@@ -17,7 +17,7 @@ trait Probe {
   async fn value(&self, number: u32) -> u32;
   #[pavia(notify)]
   async fn tell(&self, number: u32);
-  async fn seen(&self) -> u32;
+  async fn seen(&self) -> Result<u32, HandlerError>;
   async fn pair(&self, #[pavia(yields)] items: Yields<u32>) -> Result<(), HandlerError>;
   async fn upload(&self, #[pavia(accepts)] items: Accepts<u32>) -> Result<u32, HandlerError>;
   async fn echo(
@@ -50,11 +50,11 @@ impl Probe for Fixture {
     self.arrived.notify_one();
   }
 
-  async fn seen(&self) -> u32 {
+  async fn seen(&self) -> Result<u32, HandlerError> {
     timeout(Duration::from_secs(2), self.arrived.notified())
       .await
-      .expect("notification did not arrive");
-    self.number.load(Ordering::Acquire)
+      .map_err(|_| HandlerError::unexpected("notification did not arrive"))?;
+    Ok(self.number.load(Ordering::Acquire))
   }
 
   async fn pair(&self, mut items: Yields<u32>) -> Result<(), HandlerError> {

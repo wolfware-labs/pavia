@@ -1,3 +1,5 @@
+#[path = "support/log.rs"]
+mod log;
 #[path = "conformance/methods.rs"]
 mod methods;
 mod runner;
@@ -11,6 +13,7 @@ use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::service::Services;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use pavia_vectors::diag::{self, Diag};
+use runner::steps::{expect_error, script, send_call};
 use runner::{Mode, Script, Verdict};
 use serde_json::{Value, json};
 
@@ -106,44 +109,57 @@ fn observed(case: &Value, result: Result<Verdict, runner::Failure>) -> Value {
   row
 }
 
-fn check_known_failures(rows: &[Value], known: &Value) -> bool {
-  let mut expected = BTreeMap::new();
-  if known["version"] != 1 || known.as_object().is_none_or(|obj| obj.len() != 2) {
-    return false;
-  }
+fn check_known_failures(rows: &[Value], known: &Value) -> Vec<String> {
   let Some(pins) = known["failures"].as_array() else {
-    return false;
+    return vec!["malformed known-failures.json".into()];
   };
-  for pin in pins {
-    let Some(id) = pin["id"].as_str() else { return false };
-    if pin.as_object().unwrap().len() != 5
+  if known["version"] != 1 || known.as_object().is_none_or(|obj| obj.len() != 2) {
+    return vec!["malformed known-failures.json".into()];
+  }
+  let mut expected = BTreeMap::new();
+  for (index, pin) in pins.iter().enumerate() {
+    let Some(id) = pin["id"].as_str() else {
+      return vec![format!("missing id for pin {index}")];
+    };
+    if pin.as_object().is_none_or(|obj| obj.len() != 5)
       || pin["issue"].as_u64().unwrap_or_default() == 0
       || pin["step"].as_u64().unwrap_or_default() == 0
       || pin["verb"].as_str().is_none_or(str::is_empty)
       || pin["cause"].as_str().is_none_or(str::is_empty)
-      || expected.insert(id, pin).is_some()
     {
-      return false;
+      return vec![format!("malformed pin {id}")];
+    }
+    if expected.insert(id, pin).is_some() {
+      return vec![format!("duplicate pin {id}")];
     }
   }
+  let mut differences = Vec::new();
   let mut seen = BTreeSet::new();
-  for row in rows {
-    let Some(id) = row["id"].as_str() else { return false };
+  for (index, row) in rows.iter().enumerate() {
+    let Some(id) = row["id"].as_str() else {
+      differences.push(format!("missing id for result {index}"));
+      continue;
+    };
     if !seen.insert(id) {
-      return false;
+      differences.push(format!("duplicate result {id}"));
+      continue;
     }
-    match row["status"].as_str() {
-      Some("passed") => {}
-      Some("failed") => {
-        let Some(pin) = expected.remove(id) else { return false };
-        if row["step"] != pin["step"] || row["verb"] != pin["verb"] || row["message"] != pin["cause"] {
-          return false;
+    match (row["status"].as_str(), expected.remove(id)) {
+      (Some("passed"), None) => {}
+      (Some("passed"), Some(_)) => differences.push(format!("stale pin {id}")),
+      (Some("failed"), None) => differences.push(format!("unlisted failure {id}")),
+      (Some("failed"), Some(pin)) => {
+        for (field, key) in [("step", "step"), ("verb", "verb"), ("message", "cause")] {
+          if row[field] != pin[key] {
+            differences.push(format!("changed {field} {id}"));
+          }
         }
       }
-      _ => return false,
+      _ => differences.push(format!("unexpected status {id}")),
     }
   }
-  expected.is_empty()
+  differences.extend(expected.keys().map(|id| format!("stale pin {id}")));
+  differences
 }
 
 fn write_results(path: &Path, rows: &[Value]) -> io::Result<()> {
@@ -193,6 +209,34 @@ fn records_success_skips_mismatches_and_lost_connections() {
 }
 
 #[test]
+fn missing_notification_returns_an_error_without_panicking() {
+  let mut case = sample();
+  case["steps"] = script(
+    "cbor",
+    "",
+    [
+      send_call(2, "probe/seen", "[]", 0, "cbor"),
+      expect_error(2, r#"{6: 13, 7: "internal error"}"#),
+    ],
+  )
+  .into();
+  let config = Config::new("/rt", &ValidConfig::default());
+  let endpoint = Endpoint::serving(config, methods::services(), Permissive, AllowAll);
+  let (log, _guard) = log::capture_log();
+  let result = runner::run(
+    &Script::parse(&case).unwrap(),
+    Mode::InMemory,
+    endpoint,
+    &["calls", "streams"],
+  );
+  assert_eq!(result, Ok(Verdict::Passed));
+  let text = log.text();
+  assert!(!text.contains("handler panicked"), "{text}");
+  assert!(text.contains("call failed unexpectedly"), "{text}");
+  assert!(text.contains("notification did not arrive"), "{text}");
+}
+
+#[test]
 fn checks_failure_details_and_membership_both_ways() {
   let row = json!({"id": "scripts/sample.json#sample", "status": "failed", "step": 2, "verb": "expect", "message": "wrong"});
   let known = json!({"version": 1, "failures": [
@@ -200,28 +244,51 @@ fn checks_failure_details_and_membership_both_ways() {
   ]});
   let empty = json!({"version": 1, "failures": []});
   let rows = std::slice::from_ref(&row);
-  assert!(check_known_failures(rows, &known));
-  assert!(check_known_failures(&[], &empty));
-  assert!(!check_known_failures(&[], &known));
-  assert!(!check_known_failures(rows, &empty));
-  assert!(!check_known_failures(&[row.clone(), row.clone()], &known));
+  let id = row["id"].as_str().unwrap();
+  assert!(check_known_failures(rows, &known).is_empty());
+  assert!(check_known_failures(&[], &empty).is_empty());
+  assert_eq!(check_known_failures(&[], &known), [format!("stale pin {id}")]);
+  assert_eq!(check_known_failures(rows, &empty), [format!("unlisted failure {id}")]);
+  assert_eq!(
+    check_known_failures(&[row.clone(), row.clone()], &known),
+    [format!("duplicate result {id}")]
+  );
   let mut duplicate = known.clone();
   duplicate["failures"]
     .as_array_mut()
     .unwrap()
     .push(known["failures"][0].clone());
-  assert!(!check_known_failures(rows, &duplicate));
-  for (key, changed) in [
-    ("step", json!(1)),
-    ("verb", json!("send")),
-    ("message", json!("wrong again")),
-    ("status", json!("passed")),
-    ("id", json!("other")),
+  assert_eq!(check_known_failures(rows, &duplicate), [format!("duplicate pin {id}")]);
+  for invalid in [json!(null), json!({"version": 1, "failures": false})] {
+    assert_eq!(check_known_failures(rows, &invalid), ["malformed known-failures.json"]);
+  }
+  let mut invalid = known.clone();
+  invalid["version"] = json!(2);
+  assert_eq!(check_known_failures(rows, &invalid), ["malformed known-failures.json"]);
+  invalid = known.clone();
+  invalid["failures"][0]["id"] = json!(null);
+  assert_eq!(check_known_failures(rows, &invalid), ["missing id for pin 0"]);
+  assert_eq!(check_known_failures(&[json!({})], &empty), ["missing id for result 0"]);
+  invalid = known.clone();
+  invalid["failures"][0]["issue"] = json!(0);
+  assert_eq!(check_known_failures(rows, &invalid), [format!("malformed pin {id}")]);
+  for (key, changed, difference) in [
+    ("step", json!(1), "changed step"),
+    ("verb", json!("send"), "changed verb"),
+    ("message", json!("wrong again"), "changed message"),
+    ("status", json!("passed"), "stale pin"),
+    ("status", json!("skipped"), "unexpected status"),
   ] {
     let mut changed_row = row.clone();
     changed_row[key] = changed;
-    assert!(!check_known_failures(&[changed_row], &known), "{key}");
+    assert_eq!(check_known_failures(&[changed_row], &known), [format!("{difference} {id}")]);
   }
+  let mut other = row.clone();
+  other["id"] = json!("other");
+  assert_eq!(
+    check_known_failures(&[other], &known),
+    [String::from("unlisted failure other"), format!("stale pin {id}")]
+  );
 }
 
 #[test]
@@ -264,8 +331,6 @@ fn record_scripts() {
     write_results(Path::new(&path), &rows).unwrap();
   }
   let known = pavia_vectors::load(&pavia_vectors::vectors_dir().join("../conformance/known-failures.json"));
-  assert!(
-    check_known_failures(&rows, &known),
-    "server results differ from known failures: {rows:#?}"
-  );
+  let differences = check_known_failures(&rows, &known);
+  assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
