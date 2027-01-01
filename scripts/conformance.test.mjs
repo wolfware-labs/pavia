@@ -208,6 +208,43 @@ test("reconcile the full failure set before showing reasons", () => {
   assert.throws(() => evaluate({ ...failed(), server: fixture().server }));
 });
 
+test("failure details must match the pinned step and verb", () => {
+  const data = failed();
+  data.groups["server.json"].cases[0].steps = [...terminal, ...terminal];
+  evaluate(data);
+  const row = data.server.cases[0];
+  row.step = 2;
+  assert.throws(() => evaluate(data), /changed failure/, "another valid step");
+  row.step = 1;
+  row.verb = "send";
+  assert.throws(() => evaluate(data), /changed failure/, "another verb");
+});
+
+test("known failures must have ascending ids", () => {
+  const data = failed();
+  const second = serverId("reverse");
+  data.server.cases[1] = { ...data.server.cases[0], id: second };
+  const pins = JSON.parse(data.known);
+  pins.failures.push({ ...pins.failures[0], id: second });
+  evaluate({ ...data, known: json(pins) });
+  pins.failures.reverse();
+  assert.throws(() => evaluate({ ...data, known: json(pins) }), /invalid known failure/);
+});
+
+test("the recorded subsection belongs to Conformance", () => {
+  const result = evaluate(fixture());
+  const readme = page(matrix(result)).replace("Legend", "## Other");
+  assert.throws(() => checker.checkConformance(result, result.claims, readme), /invalid README boundaries/);
+});
+
+test("client discovery is required even when every case passes", () => {
+  const data = fixture();
+  data.client.testResults[0].assertionResults.shift();
+  data.client.numTotalTests--;
+  data.client.numPassedTests--;
+  assert.throws(() => evaluate(data), /missing client discovery assertion/);
+});
+
 test("reject malformed, stale, missing or duplicate script records", () => {
   for (const mutate of [
     (d) => d.groups["client.json"].cases[0].id = "ping",
