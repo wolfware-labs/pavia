@@ -4,14 +4,12 @@ import { summarize, type EndingSummary } from "./ending.js";
 
 const ASK_TIMEOUT_MS = 10_000;
 
-/** Result of {@link session} with the negotiated version as a decimal string. */
 export interface SessionRun {
   version: string;
   codec: Welcome["codec"];
   ending: EndingSummary;
 }
 
-/** Result of {@link ask} with the prompts received by each handler. */
 export interface AskRun {
   codec: Welcome["codec"];
   confirmed: string[];
@@ -20,7 +18,6 @@ export interface AskRun {
   ending: EndingSummary;
 }
 
-/** Open a CBOR session and close it after the welcome. */
 export async function session(url: string): Promise<SessionRun> {
   const connection = await connect(url, { codecs: ["cbor"] });
   const { version, codec } = connection.welcome;
@@ -28,7 +25,6 @@ export async function session(url: string): Promise<SessionRun> {
   return { version: version.toString(), codec, ending: summarize(ending) };
 }
 
-/** Answer the server call and wait for its notification before closing. */
 export async function ask(url: string): Promise<AskRun> {
   const confirmed: string[] = [];
   const notified: string[] = [];
