@@ -1080,7 +1080,10 @@ fn log_notification_status(c: &mut Criterion) {
 
   static LOG: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
   const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
-  for (case, content) in [("long", "x".repeat(LIMIT)), ("controls", "\n\u{1b}".repeat(LIMIT / 2))] {
+  for (case, content, expected) in [
+    ("long", "x".repeat(LIMIT), "x".repeat(LIMIT)),
+    ("controls", "\n\u{1b}".repeat(LIMIT / 2), r"\n\u{1b}".repeat(LIMIT / 2)),
+  ] {
     let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
     let (mut methods, mut ticks) = declared_methods();
     let entries = Arc::get_mut(&mut methods).expect("the registry is still private");
@@ -1104,7 +1107,7 @@ fn log_notification_status(c: &mut Criterion) {
     tracing::subscriber::with_default(capture, &mut notify);
     let text = String::from_utf8(std::mem::take(&mut *LOG.lock().unwrap())).unwrap();
     assert!(text.contains("bench/status"));
-    let expected = format!("{}…", pavia_contract::manifest::escaped(&content));
+    let expected = format!("{expected}…");
     assert!(text.contains(&format!("code=InvalidArgument msg={expected:?}")), "{case}");
     assert!(!text.contains("private tail"));
     let sink = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
