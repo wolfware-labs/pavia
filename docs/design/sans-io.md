@@ -49,11 +49,11 @@ Rejected: four crates (contract types inside proto; client inside server) becaus
 
 ## Rust contract values
 
-Amended 2026-12-25 (#499): A hand-written `Contract` can describe a schema without converting
+Amended 2026-12-25 (#499). A hand-written `Contract` can describe a schema without converting
 values. The derive emits both `Contract` and `ContractValue` from one set of attributes.
 Both traits live in `pavia-contract`, which can implement them for standard library types.
 
-Amended 2026-12-27 (#541): The public conversion API consists of `ContractValue`, `ValueContext`,
+Amended 2026-12-27 (#541). The public conversion API consists of `ContractValue`, `ValueContext`,
 `ValueModel`, `Node` and `ValueError`. The derive's operations and its `Record` and `Choice` tables
 are hidden. The typed codec takes its tables from the schema. It shares `Form`, `OwnedForm` and
 `Step` with the derive through the contract's hidden module under [R3](public-api.md#r3-callers).
