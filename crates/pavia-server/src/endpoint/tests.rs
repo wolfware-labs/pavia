@@ -5,9 +5,8 @@ use hyper::{Method, Request, StatusCode, Version};
 use pavia_proto::contract::Fingerprint;
 
 use super::{Published, Route, contract_response, route};
+use crate::test_support::{CONTRACT, PATH};
 
-const PATH: &str = "/rt";
-const CONTRACT: &str = "/rt/.well-known/pavia/contract";
 const BODY: &str = r#"{"name":"example"}"#;
 
 fn published() -> Published {

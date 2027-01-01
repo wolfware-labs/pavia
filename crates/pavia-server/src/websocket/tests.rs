@@ -33,11 +33,9 @@ use crate::methods::MethodEntry;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
 use crate::test_support::{
-  EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
-  upgraded,
+  CONTRACT, EXPECT_WITHIN, PATH, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw,
+  upgrade_request, upgraded,
 };
-
-const PATH: &str = "/rt";
 
 #[test]
 fn serving_endpoint_debug_names_its_handler() {
@@ -416,8 +414,6 @@ async fn leaves_the_contract_path_outside_the_upgrade_rules() {
     .unwrap();
   assert_eq!(body, expected.as_bytes());
 }
-
-const CONTRACT: &str = "/rt/.well-known/pavia/contract";
 
 fn manifest() -> Manifest {
   let mut methods = Services::new();
