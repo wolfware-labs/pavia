@@ -60,7 +60,8 @@ export function expectedCases(groups, levels) {
   for (const [file, group] of Object.entries(groups)) {
     const runner = Object.hasOwn(group, "runner") ? group.runner : "server";
     requireRule(text(group.group) && slug.test(group.group) && file === group.group + ".json" &&
-      ["client", "server"].includes(runner) && Array.isArray(group.cases) && group.cases.length, "invalid group " + file);
+      ["client", "server"].includes(runner) && Array.isArray(group.cases) && group.cases.length,
+    "invalid group " + file);
     for (const item of group.cases) {
       const id = "scripts/" + file + "#" + item.id;
       requireRule(text(item.id) && slug.test(item.id) && !ids.has(item.id), "invalid or duplicate id " + id);
@@ -188,7 +189,9 @@ export function browserCases(report, levels, listing) {
           attempt.retry === 0 && !attempt.error && Array.isArray(attempt.errors) && !attempt.errors.length,
         "browser did not pass exactly once " + item.id + "/" + engine);
       }
-      records.push(record(item, "browser", listing ? "listed" : "passed", { engine, file: spec.file, title: spec.title }));
+      records.push(record(item, "browser", listing ? "listed" : "passed", {
+        engine, file: spec.file, title: spec.title,
+      }));
     }
     const id = records.at(-1).id;
     requireRule(!ids.has(id), "duplicate browser case " + id);
@@ -256,7 +259,10 @@ export function evaluate({ levels, sections, groups, known, server, client, list
   const discovered = browserCases(list, levels, true);
   const executed = browserCases(browser, levels, false);
   const identity = ({ status, ...metadata }) => JSON.stringify(metadata);
-  compare(new Set(discovered.map(identity)), new Set(executed.map(identity)), "missing browser test", "unknown browser test");
+  compare(
+    new Set(discovered.map(identity)), new Set(executed.map(identity)),
+    "missing browser test", "unknown browser test",
+  );
   const records = [
     ...serverResults(server, inventory.server, known),
     ...clientResults(client, inventory),
@@ -360,7 +366,10 @@ export function sources() {
 }
 
 function main(dir) {
-  requireRule(process.argv.length === 3 && isAbsolute(dir), "usage: node scripts/conformance.mjs <absolute run directory>");
+  requireRule(
+    process.argv.length === 3 && isAbsolute(dir),
+    "usage: node scripts/conformance.mjs <absolute run directory>",
+  );
   const report = (name) => readReport(join(dir, name + ".json"));
   const result = evaluate({
     ...sources(), sections: readReport(join(root, "conformance/sections.json")),

@@ -141,7 +141,9 @@ function failed() {
   const data = fixture();
   const failure = { id: serverId("ping"), step: 1, verb: "expect_close", cause: "still open after 100 ms", issue: 43 };
   data.known = json({ version: 1, failures: [failure] });
-  Object.assign(data.server.cases[0], { status: "failed", step: failure.step, verb: failure.verb, message: failure.cause });
+  Object.assign(data.server.cases[0], {
+    status: "failed", step: failure.step, verb: failure.verb, message: failure.cause,
+  });
   return data;
 }
 
@@ -161,7 +163,9 @@ test("one complete run, exact axes, overlapping tags and no double counting", ()
   assert.match(md, /7\.6.*#114/);
   assert.match(md, /No direct numbered references/);
   assert.doesNotThrow(() => checker.checkConformance(result, result.claims, page(md)));
-  const client = result.cells.find((row) => row.implementation === "typescript-client" && row.level === "Core" && row.codec === "cbor");
+  const client = result.cells.find(
+    (row) => row.implementation === "typescript-client" && row.level === "Core" && row.codec === "cbor",
+  );
   assert.deepEqual(client.uncovered.map((s) => s.section), ["7.1", "7.6"]);
   assert.equal(client.applicable, 4);
   assert.equal(client.passed, 4);
@@ -178,7 +182,10 @@ test("claim comparison rejects both differences, including failed and empty cell
   assert.throws(() => checker.checkConformance(result, bad.claims, page(matrix(bad))), /unclaimed.*rust-server/);
   const wrong = JSON.parse(result.claims);
   wrong.cells[0].codec = "json";
-  assert.throws(() => checker.checkConformance(result, json(wrong), page(matrix(result))), /claimed.*json[\s\S]*unclaimed.*cbor/);
+  assert.throws(
+    () => checker.checkConformance(result, json(wrong), page(matrix(result))),
+    /claimed.*json[\s\S]*unclaimed.*cbor/,
+  );
   const changed = failed();
   changed.known = changed.known.replace("43", "88");
   assert.equal(matrix(evaluate(changed)), matrix(bad).replaceAll("43", "88"));
@@ -347,7 +354,10 @@ test("only canonical claims and the exact generated subsection match", () => {
     good + good, page(md + md), page(""), good.replace("Pass", ""), good.replace("#114", "#1"),
     good.replace("## Install", ""), good.replace("## Conformance", "## Other"),
   ]) assert.throws(() => checker.checkConformance(result, claims, bad));
-  checker.checkConformance(result, claims, good.replace("Legend", "```\n### Recorded cases\n```\nNew prose") + "After\n");
+  checker.checkConformance(
+    result, claims,
+    good.replace("Legend", "```\n### Recorded cases\n```\nNew prose") + "After\n",
+  );
 });
 
 function scratch(t) {
@@ -440,7 +450,9 @@ test("client records count the direct suite once despite additional API assertio
 
 test("browser inventory labels every project and covers all three levels", (t) => {
   const output = join(scratch(t), "browser-list.json");
-  pnpm(join(ts, "packages/e2e"), ["playwright", "test", "--list", "--reporter=json"], { PLAYWRIGHT_JSON_OUTPUT_FILE: output });
+  pnpm(join(ts, "packages/e2e"), ["playwright", "test", "--list", "--reporter=json"], {
+    PLAYWRIGHT_JSON_OUTPUT_FILE: output,
+  });
   const report = checker.readReport(output);
   const records = checker.browserCases(report, levels, true);
   for (const engine of engines) {
@@ -464,7 +476,10 @@ test("CI wiring runs the complete check in ts-e2e and validates script levels in
   assert.match(job("vectors"), /bash scripts\/test-script-levels.sh --ci/);
   assert.match(e2e, /node --test scripts\/conformance.test.mjs/);
   assert.match(e2e, /bash scripts\/check-conformance.sh "\$EVIDENCE"/);
-  assert.match(e2e, /stats.expected !== 21 \|\| stats.unexpected !== 0 \|\| stats.flaky !== 0 \|\| stats.skipped !== 0/);
+  assert.match(
+    e2e,
+    /stats.expected !== 21 \|\| stats.unexpected !== 0 \|\| stats.flaky !== 0 \|\| stats.skipped !== 0/,
+  );
   assert.match(e2e, /if: failure\(\)[\s\S]+test-results\//);
 });
 
@@ -560,5 +575,8 @@ test("README section agrees with the committed claims and rejects missing inputs
   assert.match(readme, /^### Recorded cases$/m);
   assert.match(readme, /conformance\/known-failures\.json/);
   const claims = JSON.parse(read("conformance/claims.json"));
-  assert.equal((readme.split("### Recorded cases\n")[1].split("\n#")[0].match(/\| Pass<br>/g) ?? []).length, claims.cells.length);
+  assert.equal(
+    (readme.split("### Recorded cases\n")[1].split("\n#")[0].match(/\| Pass<br>/g) ?? []).length,
+    claims.cells.length,
+  );
 });
