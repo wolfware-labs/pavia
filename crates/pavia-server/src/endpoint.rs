@@ -1,3 +1,7 @@
+//! Routes HTTP requests to the endpoint or its contract path and serves the published contract
+//! (§12.6), including conditional requests (RFC 9110 §13.1.2). The `websocket` module handles
+//! the WebSocket handshake.
+
 use std::fmt;
 
 use bytes::Bytes;
@@ -43,7 +47,10 @@ pub(crate) fn contract_path(path: &str) -> String {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Route {
+  /// The configured endpoint path itself.
   Endpoint,
+  /// The manifest path (§12.6) joins the configured endpoint path and `/.well-known/pavia/contract` with one slash.
+  /// It returns 404 while publication is disabled.
   Contract,
 }
 
@@ -72,6 +79,8 @@ pub(crate) fn contract_response<B>(published: Option<&Published>, request: &Requ
   response
 }
 
+/// Matches a lone wildcard or weakly compares tags across all If-None-Match lines (RFC 9110 §5.3, §13.1.2).
+/// Empty list elements are ignored, but a malformed tag invalidates the field (§5.6.1.2, §8.8.3).
 fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
   let mut lines = headers.get_all(header::IF_NONE_MATCH).iter().enumerate();
   let mut matched = false;
