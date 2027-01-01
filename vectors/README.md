@@ -155,6 +155,7 @@ A script is an exchange seen from the client's side ([spec 17.2](../spec/pavia-p
 
 | Field | Required | Meaning |
 |---|---|---|
+| `levels` | yes | One or more distinct [conformance levels](../spec/pavia-protocol.md#171-conformance-levels) the case tests directly, in any order. A streaming server call lists both `Streaming` and `Server calls`. Setup alone adds no level. |
 | `binding` | yes | `ws`, `wt`, or `any` (the scenario is the same on both) |
 | `codec` | yes | The codec the client offers in HELLO |
 | `requires` | no | Capabilities the server under test must be configured to grant, for example `["resume"]` |

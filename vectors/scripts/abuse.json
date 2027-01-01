@@ -5,6 +5,7 @@
   "cases": [
     {
       "id": "ping-flood",
+      "levels": ["Core"],
       "spec": ["7.4", "14", "16"],
       "note": "11 PINGs with no other traffic exceed the PING token bucket (capacity 10). Spec 7.4 says SHOULD close with LIMIT_EXCEEDED; this suite expects it.",
       "binding": "any",
@@ -18,6 +19,7 @@
     },
     {
       "id": "credit-overflow",
+      "levels": ["Streaming"],
       "spec": ["6.4", "16"],
       "note": "CREDIT raises the server's send window on a server-stream call from its initial credit of 1,048,575 bytes (HELLO without limits, no ITEM sent) to exactly 2^31 - 1, which the server accepts, and then 1 byte past it, a PROTOCOL_ERROR under spec 6.4. Scripts have no field for the server methods they call, so the server under test must offer abuse/hold, a server-stream method that sends no ITEM and stays open until cancelled.",
       "binding": "ws",

@@ -6,6 +6,7 @@
   "cases": [
     {
       "id": "handler-bidi-echo-and-yields",
+      "levels": ["Streaming", "Server calls"],
       "spec": [
         "8.8",
         "6.3"
