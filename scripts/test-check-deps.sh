@@ -172,25 +172,42 @@ run "$missing_macro/Cargo.toml"
 expect "the macro crate must exist" 1 "" "check-deps: no package pavia-macros"
 
 macro_edges() {
-  local name="$1" dep="$2" dir
-  shift 2
+  local name="$1" dep="$2" label="$3" dir
+  shift 3
   dir=$(copy "$name")
   printf '%s\n' "$@" >>"$dir/crates/pavia-macros/Cargo.toml"
   run "$dir/Cargo.toml"
-  expect "$name" 1 "" "check-deps: pavia-macros must not depend on $dep"
+  expect "$label" 1 "" "check-deps: pavia-macros must not depend on $dep"
 }
 
-macro_edges build pavia-codec '[build-dependencies]' 'pavia-codec = { path = "../pavia-codec" }'
-macro_edges optional pavia-proto 'wire = { package = "pavia-proto", path = "../pavia-proto", optional = true }'
-macro_edges target derive-only "[target.'cfg(target_os = \"none\")'.build-dependencies]" \
+macro_edges build pavia-codec "a build dependency on pavia-codec fails" \
+  '[build-dependencies]' 'pavia-codec = { path = "../pavia-codec" }'
+macro_edges optional pavia-proto "an optional dependency on a renamed pavia-proto fails" \
+  'wire = { package = "pavia-proto", path = "../pavia-proto", optional = true }'
+macro_edges target derive-only "a target-specific build edge fails on any host" \
+  "[target.'cfg(target_os = \"none\")'.build-dependencies]" \
   'helper = { package = "derive-only", path = "../derive-only" }'
-macro_edges dev pavia-vectors '[dev-dependencies]' 'pavia-vectors = { path = "../pavia-vectors" }'
-macro_edges versioned pavia-contract '[dev-dependencies]' 'pavia-contract = { path = "../pavia-contract", version = "0.0.0" }'
-macro_edges mixed pavia-contract '[dev-dependencies]' 'pavia-contract = { path = "../pavia-contract" }' \
+macro_edges dev pavia-vectors "a dev edge to pavia-vectors fails" \
+  '[dev-dependencies]' 'pavia-vectors = { path = "../pavia-vectors" }'
+macro_edges versioned pavia-contract "a versioned dev path to pavia-contract fails" \
+  '[dev-dependencies]' 'pavia-contract = { path = "../pavia-contract", version = "0.0.0" }'
+macro_edges mixed pavia-contract "a dev edge and a build edge to pavia-contract fail once" \
+  '[dev-dependencies]' 'pavia-contract = { path = "../pavia-contract" }' \
   '[build-dependencies]' 'pavia-contract = { path = "../pavia-contract" }'
 
+patched=$(copy patched)
+printf '%s\n' '[patch.crates-io]' 'pavia-contract = { path = "crates/pavia-contract" }' >>"$patched/Cargo.toml"
+printf '%s\n' '[dev-dependencies]' 'pavia-contract = "*"' >>"$patched/crates/pavia-macros/Cargo.toml"
+run "$patched/Cargo.toml"
+expect "a patched registry wildcard for pavia-contract fails" 1 "" \
+  "check-deps: pavia-macros must not depend on pavia-contract"
+
+add_contract_dev_path() {
+  printf '%s\n' '[dev-dependencies]' 'pavia-contract = { path = "../pavia-contract" }' >>"$1/crates/pavia-macros/Cargo.toml"
+}
+
 cycle=$(copy cycle)
-printf '%s\n' '[dev-dependencies]' 'pavia-contract = { path = "../pavia-contract" }' >>"$cycle/crates/pavia-macros/Cargo.toml"
+add_contract_dev_path "$cycle"
 printf '%s\n' 'pavia-macros = { path = "../pavia-macros" }' >>"$cycle/crates/pavia-contract/Cargo.toml"
 run "$cycle/Cargo.toml"
 expect "a path-only dev edge can test the contract re-export" 0 "check-deps: ok" ""
@@ -218,22 +235,71 @@ for requirement in path version; do
   fi
 done
 
-for case_name in external indirect; do
-  dir=$(copy "$case_name")
-  add_crate "$work/$case_name-helper" helper
-  printf '[build-dependencies]\nhelper = { path = "../../../%s-helper/crates/helper" }\n' "$case_name" \
+with_helper() {
+  local name="$1" kind="$2" dep="${3:-}" dir
+  dir=$(copy "$name")
+  add_crate "$work/$name-helper" helper
+  printf '[%s-dependencies]\nhelper = { path = "../../../%s-helper/crates/helper" }\n' "$kind" "$name" \
     >>"$dir/crates/pavia-macros/Cargo.toml"
-  if [ "$case_name" = indirect ]; then
-    printf '%s\n' 'derive-only = { path = "../../../indirect/crates/derive-only" }' \
-      >>"$work/indirect-helper/crates/helper/Cargo.toml"
-    run "$dir/Cargo.toml"
-    expect "a build helper reaches a member" 1 "" "check-deps: pavia-macros must not depend on derive-only"
-  else
-    printf '%s\n' '[dev-dependencies]' 'pavia-examples = { path = "../pavia-examples" }' >>"$dir/crates/pavia-cli/Cargo.toml"
-    run "$dir/Cargo.toml"
-    expect "external helpers and other crates' dev edges pass" 0 "check-deps: ok" ""
+  if [ -n "$dep" ]; then
+    printf '%s = { path = "../../../%s/crates/%s" }\n' "$dep" "$name" "$dep" \
+      >>"$work/$name-helper/crates/helper/Cargo.toml"
   fi
-done
+  printf '%s\n' "$dir"
+}
+
+external=$(with_helper external build)
+printf '%s\n' '[dev-dependencies]' 'pavia-examples = { path = "../pavia-examples" }' \
+  >>"$external/crates/pavia-cli/Cargo.toml"
+run "$external/Cargo.toml"
+expect "external helpers and other crates' dev edges pass" 0 "check-deps: ok" ""
+
+indirect=$(with_helper indirect build derive-only)
+run "$indirect/Cargo.toml"
+expect "a build helper that reaches a member fails" 1 "" "check-deps: pavia-macros must not depend on derive-only"
+
+dev_helper=$(with_helper dev-helper dev derive-only)
+run "$dev_helper/Cargo.toml"
+expect "a dev helper that reaches a member fails" 1 "" "check-deps: pavia-macros must not depend on derive-only"
+
+both=$(with_helper both build pavia-contract)
+add_contract_dev_path "$both"
+run "$both/Cargo.toml"
+expect "a build helper reaching pavia-contract fails even with a direct dev path" 1 "" \
+  "check-deps: pavia-macros must not depend on pavia-contract"
+
+real_cargo=$(command -v cargo)
+run_metadata_case() {
+  local dir="$1" filter="$2"
+  mkdir "$dir/bin"
+  cat >"$dir/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" != metadata ]; then
+  exec "$REAL_CARGO" "$@"
+fi
+if [ -z "$METADATA_FILTER" ]; then
+  echo "metadata unavailable" >&2
+  exit 101
+fi
+"$REAL_CARGO" "$@" | jq "$METADATA_FILTER"
+EOF
+  chmod +x "$dir/bin/cargo"
+  REAL_CARGO="$real_cargo" METADATA_FILTER="$filter" PATH="$dir/bin:$PATH" run "$dir/Cargo.toml"
+  stderr=$(tail -n 1 "$work/stderr")
+}
+
+run_metadata_case "$(copy metadata-error)" ""
+expect "a cargo metadata error fails the check" 1 "" "check-deps: cargo metadata failed"
+
+unknown=$(copy unknown-kind)
+add_contract_dev_path "$unknown"
+run_metadata_case "$unknown" '(.resolve.nodes[].deps[].dep_kinds[0].kind) = "weird"'
+expect "an unknown dependency kind fails the check" 1 "" "check-deps: cannot check macro dependencies"
+
+run_metadata_case "$(copy missing-package)" '.workspace_members += ["missing"]'
+stderr=${stderr##*: }
+expect "a workspace member missing from the package list fails" 1 "" "missing workspace package"
 
 run "$work/absent/Cargo.toml"
 stderr=$(tail -n 1 "$work/stderr")
