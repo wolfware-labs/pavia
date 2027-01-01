@@ -22,7 +22,9 @@ export const test = base.extend<{ peerUrl: string }>({
   },
 });
 
-export function scenario(id: string, ...levels: string[]) {
+type ReportLevel = "Core" | "Streaming" | "Server calls";
+
+export function scenario(id: string, ...levels: ReportLevel[]) {
   return {
     annotation: [
       { type: "case", description: id },
