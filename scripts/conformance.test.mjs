@@ -342,3 +342,38 @@ test("server Streaming cases", () => {
 test("server reverse cases", () => {
   requireServerCases("Server calls", { confirm: "RESULT", "confirm-error": "ERROR" });
 });
+
+const ts = join(root, "clients/typescript");
+
+function pnpm(cwd, args, env = {}) {
+  const run = spawnSync("corepack", ["pnpm", "exec", ...args], {
+    cwd, encoding: "utf8", env: { ...process.env, ...env },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+}
+
+test("client records count the direct suite once despite additional API assertions", (t) => {
+  const output = join(scratch(t), "client.json");
+  pnpm(ts, ["vitest", "run", "packages/client/test/conformance.test.ts", "--reporter=json", "--outputFile=" + output]);
+  const report = checker.readReport(output);
+  const { groups, levels } = checker.sources();
+  const { client } = checker.expectedCases(groups, levels);
+  const records = checker.clientResults(report, client);
+  assert.equal(records.length, client.size);
+  assert.ok(report.numPassedTests > records.length + 1);
+  assert.equal(records.filter((row) => row.id === clientId("client-call-json")).length, 1);
+});
+
+test("browser inventory labels every project and covers all three levels", (t) => {
+  const output = join(scratch(t), "browser-list.json");
+  pnpm(join(ts, "packages/e2e"), ["playwright", "test", "--list", "--reporter=json"], { PLAYWRIGHT_JSON_OUTPUT_FILE: output });
+  const report = checker.readReport(output);
+  const records = checker.browserCases(report, levels, true);
+  for (const engine of engines) {
+    const cases = records.filter((row) => row.engine === engine);
+    assert.equal(cases.length, 7);
+    assert.deepEqual(cases.find((row) => row.id === "session")?.levels, ["Core"]);
+    assert.deepEqual(cases.find((row) => row.id === "ask")?.levels, ["Core", "Server calls"]);
+    assert.equal(cases.filter((row) => row.levels.includes("Streaming")).length, 5);
+  }
+});
