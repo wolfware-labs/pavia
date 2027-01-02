@@ -12,9 +12,11 @@ a normal dependency, directly or transitively.
 
 Across all targets and features, pavia-macros cannot reach another workspace member through
 normal or build dependencies. The only permitted workspace dependencies are direct dev paths
-to pavia-contract and pavia-server without a version. Cargo metadata reports the same
-requirement for an omitted version and version = "*" on a path. scripts/check-package.sh
-shares this limit.
+to pavia-contract and pavia-server without a version.
+
+For a path dependency, Cargo reports "*" for both an omitted version and version = "*".
+scripts/check-package.sh reads the same requirement. Neither script can tell the two cases
+apart. Only scripts/check-deps.sh enforces the macro rule.
 
 Run it from the repository root. CHECK_DEPS_MANIFEST, when set, names the Cargo.toml of the
 workspace to check (passed to cargo tree and cargo metadata as --manifest-path).
