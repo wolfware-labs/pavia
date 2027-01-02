@@ -1,0 +1,17 @@
+{
+  "$schema": "../scripts.schema.json",
+  "group": "broken",
+  "cases": [
+    {
+      "id": "unknown-level",
+      "levels": ["Unknown"],
+      "spec": ["7.1"],
+      "note": "Every level must appear in the specification.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"]}", "data": null}}
+      ]
+    }
+  ]
+}

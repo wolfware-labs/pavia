@@ -1,3 +1,4 @@
+mod proxy;
 mod registration;
 
 use std::collections::HashSet;

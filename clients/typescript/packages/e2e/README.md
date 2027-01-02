@@ -8,6 +8,11 @@ address from the line the server prints: `ts-peer` (`cargo run`), and a Vite pro
 `vite preview`. The page puts the scenarios of `src/` on `window.e2e`; the specs in `test/` call them through
 `page.evaluate`. A test fails when the page raised an uncaught error.
 
+Each spec uses the shared `test` fixture in `test/levels.ts`. Request `peerUrl` to load the page and check page
+errors through teardown. Give `scenario` a stable case ID and the levels the spec exercises directly. The reporter
+reads those annotations for WebSocket with `cbor` in all three engines. The session case covers Core, the reverse
+call covers Core and Server calls, and the five stream cases cover Streaming.
+
 ## Run it
 
 From `clients/typescript`:

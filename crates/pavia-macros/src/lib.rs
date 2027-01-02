@@ -37,6 +37,7 @@ mod contract;
 mod krate;
 mod name;
 mod service;
+mod service_error;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
@@ -50,16 +51,29 @@ use syn::{DeriveInput, parse_macro_input};
 /// Mark an optional first `HandlerContext` with `#[pavia(context)]`. Before the wire
 /// parameters, mark an `Accepts<T>` with `#[pavia(accepts)]` or a `Yields<T>` with
 /// `#[pavia(yields)]`, or supply both in either order. A method that yields returns
-/// unit on success. Others return an owned value or unit. Use `Result<T, HandlerError>`
-/// for failures, or `Result<T, HandlerError<D>>` when `D` implements `ServiceError`.
+/// unit on success. Others return an owned value or unit. For a declared error `E` that
+/// implements `ServiceError`, return `Result<T, E>` or `Result<T, HandlerError<E>>`.
+/// Use `Result<T, HandlerError>` when the method declares no detail.
 /// Keep application validation in the handler. A custom `ContractValue::read` failure
 /// other than a depth or allocation limit is a server fault and produces INTERNAL.
 ///
-/// Use `#[pavia(rename = "name")]` to rename a method, `#[pavia(idempotent)]` for a
-/// retryable call or `#[pavia(notify)]` for a notification without a return type or streams.
-/// Use `rename = "wire_name"` or `crate = "facade"` on the attribute. Method documentation
-/// is private by default. `#[pavia(docs)]` on a method publishes its literal docs in the
-/// served manifest. On a trait it publishes all methods' docs, excluding the trait text.
+/// By default, `#[service]` and `#[client]` use the Rust trait name for the service and
+/// each Rust method name for its manifest entry. They keep case and underscores and
+/// strip the `r#` prefix from raw identifiers. Every service, method and parameter name,
+/// default or renamed, must match `[A-Za-z_][A-Za-z0-9_]*` and be at most 255 bytes, so
+/// rename any Rust identifier outside those limits. Parameters have no rename attribute,
+/// so rename the Rust parameter to change its wire name (the identifier without `r#`).
+/// Use `#[service(rename = "chat")]` or `#[client(rename = "chat")]` to set the service
+/// name. A method named `system_notice` keeps that name unless you override it, for
+/// example with `#[pavia(rename = "systemNotice")]`.
+///
+/// Use `#[pavia(idempotent)]` for a retryable call or `#[pavia(notify)]` for a
+/// notification without a return type or streams. Use `crate = "facade"` on the
+/// attribute to override the crate path.
+///
+/// Method documentation is private by default. `#[pavia(docs)]` on a method publishes
+/// its literal docs in the served manifest. On a trait it publishes all methods' docs,
+/// excluding the trait text.
 #[proc_macro_attribute]
 pub fn service(args: TokenStream, input: TokenStream) -> TokenStream {
   service::expand_trait(args.into(), input.into(), service::Side::Server)
@@ -72,11 +86,34 @@ pub fn service(args: TokenStream, input: TokenStream) -> TokenStream {
 /// For `trait Callback`, add `CallbackClient` to the endpoint's services. Methods are
 /// synchronous declarations with no receiver or context. A client consumes `Accepts<T>`
 /// and sends `Yields<T>`. Declare an error detail directly as `Result<T, D>`, where
-/// `D` implements `ContractValue`. Names, crate paths and public method documentation
-/// follow the same rules as [`macro@service`].
+/// `D` implements `ContractValue`. See [`macro@service`] for default manifest names,
+/// rename attributes, crate paths and public method documentation.
 #[proc_macro_attribute]
 pub fn client(args: TokenStream, input: TokenStream) -> TokenStream {
   service::expand_trait(args.into(), input.into(), service::Side::Client)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Map a contract enum to public error statuses and messages.
+///
+/// Derive alongside `Contract`. Give each declared variant a mapping such as
+/// `#[service_error(status = NOT_FOUND, msg = "missing room {id}")]`.
+/// Use the bare name of an `ErrorStatus` constant. A decode-only catch-all takes no mapping.
+/// It yields INTERNAL without detail. Set `#[service_error(server = "relay")]` on
+/// the enum to override the server path independently of `#[pavia(crate = "...")]`.
+///
+/// Messages support literal text, doubled braces and named fields with `Display`.
+/// Use the Rust name without `r#`, even when the wire name differs. Keep client text
+/// in the detail. An oversized header changes the status to RESOURCE_EXHAUSTED.
+///
+/// The derive generates no logging or conversions from inner errors. Write
+/// `From<Inner> for E` to choose a safe variant. Since `?` converts once, use
+/// `.map_err(E::from)?` in a handler returning `Result<T, HandlerError<E>>`.
+#[proc_macro_derive(ServiceError, attributes(service_error))]
+pub fn derive_service_error(input: TokenStream) -> TokenStream {
+  let input = parse_macro_input!(input as DeriveInput);
+  service_error::expand(&input)
     .unwrap_or_else(syn::Error::into_compile_error)
     .into()
 }

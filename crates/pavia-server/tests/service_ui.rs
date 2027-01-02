@@ -8,6 +8,8 @@ fn declares_services_and_clients() {
   let cases = trybuild::TestCases::new();
   cases.pass("tests/ui/unary.rs");
   cases.pass("tests/ui/shapes.rs");
+  cases.pass("tests/ui/proxy.rs");
+  cases.pass("tests/ui/service_error.rs");
 }
 
 #[test]

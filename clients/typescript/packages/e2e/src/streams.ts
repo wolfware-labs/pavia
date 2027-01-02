@@ -1,16 +1,10 @@
-import { CloseCode, connect, type Ending } from "@pavia/client";
+import { CloseCode, connect } from "@pavia/client";
 import { PeerClient } from "./contract.js";
+import { summarize, type EndingSummary } from "./ending.js";
 
 const HALF_WAY = 500n;
 /** The 64 KiB floor of both limits, so a stream runs out of credit after a few items. */
 const FLOOR_LIMITS = { window: 65_536n, maxFrame: 65_536n };
-
-/** How a session ended, with the fields JSON can carry. */
-export interface EndingSummary {
-  kind: string;
-  by?: string | undefined;
-  code?: number | undefined;
-}
 
 /** Result of {@link countAndBreak}; numbers are decimal strings. */
 export interface CountAndBreakRun {
@@ -61,10 +55,6 @@ const SLOW_PAUSE_MS = 100;
 const CHUNK_BYTES = 8_192;
 const CHUNKS_PAST_CREDIT = 300;
 const CHUNKS_AFTER = 3;
-
-function summarize(ending: Ending): EndingSummary {
-  return ending.kind === "closed" ? { kind: ending.kind, by: ending.by, code: ending.code } : { kind: ending.kind };
-}
 
 async function collect(peer: PeerClient, to: bigint): Promise<string[]> {
   const items: string[] = [];

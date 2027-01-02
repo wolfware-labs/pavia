@@ -48,6 +48,25 @@ pub fn endpoint(
   )
 }
 
+pub async fn invoke(services: Services, method: &str, args: Vec<Cbor>) -> Frame {
+  let registry = pavia_server::__private::session_registry();
+  let endpoint = endpoint(registry.clone(), Arc::new(services), SessionConfig::default());
+  let (mut socket, _) = welcomed(&endpoint, &registry, 1, None).await;
+  let mut data = Vec::new();
+  ciborium::into_writer(&args, &mut data).unwrap();
+  send(
+    &mut socket,
+    2,
+    0x10,
+    vec![(2.into(), method.into()), (5.into(), 0.into())],
+    data,
+  )
+  .await;
+  let mut frames = timeout(EXPECT_WITHIN, receive(&mut socket)).await.unwrap();
+  assert_eq!(frames.len(), 1);
+  frames.remove(0)
+}
+
 /// Sends one frame with the supplied header fields.
 pub async fn send(socket: &mut Socket, stream: u64, frame_type: u8, fields: Vec<(Cbor, Cbor)>, data: Vec<u8>) {
   let frame = Frame {
@@ -92,6 +111,17 @@ pub async fn welcomed_with_codec<H: Accept>(
   bearer: Option<&str>,
   codec: Codec,
 ) -> (Socket, SessionId) {
+  welcomed_with_calls(endpoint, registry, max_calls, bearer, codec, true).await
+}
+
+pub async fn welcomed_with_calls<H: Accept>(
+  endpoint: &Endpoint<H>,
+  registry: &Registry,
+  max_calls: u64,
+  bearer: Option<&str>,
+  codec: Codec,
+  server_calls: bool,
+) -> (Socket, SessionId) {
   let endpoint = endpoint.clone();
   let (client, server) = tokio::io::duplex(1 << 16);
   tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
@@ -100,13 +130,14 @@ pub async fn welcomed_with_codec<H: Accept>(
     .headers_mut()
     .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
   let (mut socket, _) = client_async(request, client).await.unwrap();
+  let mut capabilities = vec!["calls".into(), "streams".into()];
+  if server_calls {
+    capabilities.push("server-calls".into());
+  }
   let mut fields = vec![
     (14.into(), Cbor::Array(vec![1.into()])),
     (16.into(), Cbor::Array(vec![codec.name().into()])),
-    (
-      18.into(),
-      Cbor::Array(vec!["calls".into(), "streams".into(), "server-calls".into()]),
-    ),
+    (18.into(), Cbor::Array(capabilities)),
     (21.into(), Cbor::Map(vec![(48.into(), max_calls.into())])),
   ];
   if let Some(token) = bearer {

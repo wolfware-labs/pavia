@@ -1,0 +1,178 @@
+{
+  "$schema": "../schema/scripts.schema.json",
+  "group": "server",
+  "runner": "server",
+  "cases": [
+    {
+      "id": "server-unary",
+      "levels": ["Core"],
+      "spec": ["8.2", "8.4"],
+      "note": "Return the argument of a unary call.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/value\", 5: 0}", "data": "[42]"}},
+        {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "42"}}
+      ]
+    },
+    {
+      "id": "server-notification",
+      "levels": ["Core"],
+      "spec": ["9.1", "8.4"],
+      "note": "Observe the notification through a separate call. The notification itself has no reply.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\"], ...}", "data": null}},
+        {"send": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"probe/tell\"}", "data": "[17]"}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/seen\", 5: 0}", "data": "[]"}},
+        {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "17"}},
+        {"expect_nothing_within": {"ms": 200}}
+      ]
+    },
+    {
+      "id": "server-close",
+      "levels": ["Core"],
+      "spec": ["7.7", "15.1"],
+      "note": "Close the WebSocket with code 4000 after a normal CLOSE.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\"], ...}", "data": null}},
+        {"send": {"stream": 0, "type": 7, "name": "CLOSE", "header": "{6: 0}", "data": null}},
+        {"expect_close": {"code": "NORMAL", "within_ms": 1000}}
+      ]
+    },
+    {
+      "id": "server-pair",
+      "levels": ["Streaming"],
+      "spec": ["6.3", "8.3"],
+      "note": "Read two items in order and the end of the server stream.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls", "streams"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/pair\", 5: 1}", "data": "[]"}},
+        {"expect": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "1"}},
+        {"expect": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "2"}},
+        {"expect": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}}
+      ]
+    },
+    {
+      "id": "server-upload",
+      "levels": ["Streaming"],
+      "spec": ["6.3", "6.4", "8.4"],
+      "note": "Wait for credit on the uploaded item before ending the caller half. The result counts the items.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls", "streams"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/upload\", 5: 2}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "9"}},
+        {"expect": {"stream": 2, "type": 22, "name": "CREDIT", "header": "{25: 1}", "data": null}},
+        {"send": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "1"}}
+      ]
+    },
+    {
+      "id": "server-echo",
+      "levels": ["Streaming"],
+      "spec": ["6.3", "6.4", "8.3"],
+      "note": "Echo each item while the caller half stays open, then end both halves.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls", "streams"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/echo\", 5: 3}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "5"}},
+        {"expect": {"stream": 2, "type": 22, "name": "CREDIT", "header": "{25: 1}", "data": null}},
+        {"expect": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "5"}},
+        {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "6"}},
+        {"expect": {"stream": 2, "type": 22, "name": "CREDIT", "header": "{25: 1}", "data": null}},
+        {"expect": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "6"}},
+        {"send": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}}
+      ]
+    },
+    {
+      "id": "server-cancel",
+      "levels": ["Streaming"],
+      "spec": ["8.5", "8.4"],
+      "note": "Cancel a pending stream and use the same session for another call.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls", "streams"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"abuse/hold\", 5: 1}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 21, "name": "CANCEL", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 1, 7: \"cancelled\"}", "data": null}},
+        {"send": {"stream": 4, "type": 16, "name": "CALL", "header": "{2: \"probe/value\", 5: 0}", "data": "[3]"}},
+        {"expect": {"stream": 4, "type": 19, "name": "RESULT", "header": null, "data": "3"}}
+      ]
+    },
+    {
+      "id": "server-deadline",
+      "levels": ["Streaming"],
+      "spec": ["8.6", "8.4"],
+      "note": "Expire a pending unary call at its deadline.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/wait\", 4: 100, 5: 0}", "data": "[]"}},
+        {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 4, 7: \"deadline exceeded\"}", "data": null}}
+      ]
+    },
+    {
+      "id": "server-confirm",
+      "levels": ["Server calls"],
+      "spec": ["8.8", "8.4"],
+      "note": "Return the answer to a reverse unary call on the initiating stream.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls", "server-calls"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/ask\", 5: 0}", "data": "[\"ready\"]"}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"callback/confirm\", 5: 0, ...}", "data": "[\"ready\"]"}},
+        {"send": {"stream": 1, "type": 19, "name": "RESULT", "header": null, "data": "true"}},
+        {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "true"}}
+      ]
+    },
+    {
+      "id": "server-confirm-error",
+      "levels": ["Server calls"],
+      "spec": ["8.8", "8.4"],
+      "note": "Map a failed reverse call to an internal error without exposing the client message.",
+      "binding": "ws",
+      "codec": "cbor",
+      "requires": ["calls", "server-calls"],
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"probe/ask\", 5: 0}", "data": "[\"ready\"]"}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"callback/confirm\", 5: 0, ...}", "data": "[\"ready\"]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 3, 7: \"declined\"}", "data": null}},
+        {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 13, 7: \"internal error\"}", "data": null}}
+      ]
+    }
+  ]
+}

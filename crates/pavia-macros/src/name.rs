@@ -42,7 +42,7 @@ fn check(name: &str, span: Span) -> syn::Result<()> {
   }
 }
 
-fn is_valid(name: &str) -> bool {
+pub(super) fn is_valid(name: &str) -> bool {
   let mut bytes = name.bytes();
   bytes.next().is_some_and(|first| first == b'_' || first.is_ascii_alphabetic())
     && bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())

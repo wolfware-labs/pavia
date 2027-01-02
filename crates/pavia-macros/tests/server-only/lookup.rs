@@ -48,3 +48,64 @@ fn finds_contract_through_the_server_reexport() {
   let encoded = pavia_server::codec::encode(&ty, &types, &empty, pavia_server::proto::data::Codec::Cbor).unwrap();
   assert_eq!(encoded, [0xa0]);
 }
+
+use pavia_server::contract::Contract;
+use pavia_server::methods::StatusError;
+use pavia_server::proto::error::ErrorStatus;
+use pavia_server::proto::registry::StatusCode;
+use pavia_server::service::ServiceError;
+
+#[derive(Contract, ServiceError, Debug, PartialEq)]
+#[pavia(open)]
+enum SendError {
+  #[service_error(msg = "{{limit}} {type} / {max} / {max}", status = INVALID_ARGUMENT)]
+  TooLong {
+    r#type: String,
+    #[pavia(rename = "limit")]
+    max: u32,
+  },
+  #[service_error(status = INVALID_ARGUMENT, msg = "{{missing}}")]
+  Empty,
+  #[service_error(status = NOT_FOUND, msg = "room {{unknown}}")]
+  Missing(String),
+  #[pavia(catch_all)]
+  Other(String),
+}
+
+#[test]
+fn derives_public_messages_with_only_the_server_dependency() {
+  let error = SendError::TooLong {
+    r#type: "text".into(),
+    max: 5,
+  }
+  .into_status();
+  assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
+  assert_eq!(error.msg(), "{limit} text / 5 / 5");
+  let empty = SendError::Empty.into_status();
+  assert_eq!(StatusCode::from(empty.code()), StatusCode::InvalidArgument);
+  assert_eq!(empty.msg(), "{missing}");
+  let room = String::from("private");
+  assert_eq!(
+    SendError::Missing(room.clone()).into_status(),
+    StatusError::new(ErrorStatus::NOT_FOUND, "room {unknown}").with_detail(SendError::Missing(room))
+  );
+  assert_eq!(
+    SendError::Other("future".into()).into_status(),
+    StatusError::new(ErrorStatus::INTERNAL, "internal error").without_detail()
+  );
+}
+
+#[test]
+fn uses_both_explicit_paths() {
+  use pavia_server as relay;
+  #[derive(Contract, ServiceError)]
+  #[pavia(crate = "relay::contract")]
+  #[service_error(server = "relay")]
+  enum Issue {
+    #[service_error(status = NOT_FOUND, msg = "missing")]
+    Missing,
+  }
+  let error = Issue::Missing.into_status();
+  assert_eq!(StatusCode::from(error.code()), StatusCode::NotFound);
+  assert_eq!(error.msg(), "missing");
+}

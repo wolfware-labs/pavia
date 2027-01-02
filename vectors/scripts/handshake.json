@@ -5,6 +5,7 @@
   "cases": [
     {
       "id": "hello-welcome-ping",
+      "levels": ["Core"],
       "spec": ["7.1", "7.2", "7.4"],
       "note": "A minimal handshake followed by a PING: the server answers WELCOME, then PONG with the same (empty) data.",
       "binding": "any",
@@ -19,6 +20,7 @@
     },
     {
       "id": "resume-with-captured-token",
+      "levels": ["Resumption"],
       "spec": ["7.2", "7.8", "Appendix A"],
       "note": "The resume token and session ID are chosen by the server, so the script captures them from WELCOME and sends them back after the transport drops.",
       "binding": "any",

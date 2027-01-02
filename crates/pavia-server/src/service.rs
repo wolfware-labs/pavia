@@ -3,11 +3,15 @@
 //! Fallible methods declared with [`macro@service`] or [`macro@client`] use
 //! [`std::result::Result`]. A local type named `Result` cannot replace it.
 
+pub(crate) mod proxy;
+
+pub use proxy::{CallTarget, CallingSession, NotifyError, NotifyTarget};
+
 use std::marker::PhantomData;
 
 use pavia_codec::{ErrorKind, TypedError};
 use pavia_contract::ContractValue;
-pub use pavia_macros::{client, service};
+pub use pavia_macros::{ServiceError, client, service};
 
 use crate::methods::registration::{Batch, register_service};
 use crate::methods::{self, AcceptError, ItemError, StatusError};
@@ -59,10 +63,94 @@ pub trait Service {
 pub enum NoDetail {}
 
 /// A method's declared error detail and the status it sends to the caller.
+///
+/// Return `Result<T, E>` when every failure is a declared error. For streams or unexpected
+/// failures, use `Result<T, HandlerError<E>>`. Both forms declare `E` in the manifest and
+/// send the same error for `E`. Use [`HandlerError`](crate::methods::HandlerError) alone
+/// when the method declares no detail. A status or message change alone leaves the
+/// contract fingerprint unchanged.
+///
+/// Derive [`macro@ServiceError`] on a contract enum or implement the trait yourself, including
+/// for a struct. Each mapped variant sends its value as detail. Only include public fields.
+/// Keep client text in the detail because an oversized header changes the status to
+/// RESOURCE_EXHAUSTED. A decode-only catch-all produces INTERNAL without detail.
+///
+/// The derive generates no logging or conversions from other errors. Write your own
+/// `From<Inner> for E` to discard an inner error and choose a public variant. The `?`
+/// operator converts once. In the mixed form, map the inner error to `E` first, or
+/// use [`HandlerError::unexpected`](crate::methods::HandlerError::unexpected) to log it
+/// on the server and send a generic INTERNAL message by default.
+///
+/// ```
+/// use std::collections::HashMap;
+/// use pavia_server::contract::Contract;
+/// use pavia_server::methods::HandlerError;
+/// use pavia_server::service::{ServiceError, Yields, service};
+///
+/// #[derive(Contract, ServiceError)]
+/// enum SendError {
+///   #[service_error(status = NOT_FOUND, msg = "room not found")]
+///   RoomNotFound,
+///   #[service_error(status = INVALID_ARGUMENT, msg = "maximum {max} characters")]
+///   TooLong { max: u32 },
+///   #[service_error(status = UNAVAILABLE, msg = "room unavailable")]
+///   Unavailable,
+/// }
+///
+/// impl From<std::io::Error> for SendError {
+///   fn from(_: std::io::Error) -> Self {
+///     Self::Unavailable
+///   }
+/// }
+///
+/// #[service]
+/// trait Chat {
+///   async fn lookup(&self, id: u32) -> Result<String, SendError>;
+///   async fn read(&self, id: u32) -> Result<String, HandlerError<SendError>>;
+///   async fn stream(&self, #[pavia(yields)] out: Yields<String>) -> Result<(), HandlerError<SendError>>;
+/// }
+///
+/// struct Rooms {
+///   rooms: HashMap<u32, String>,
+/// }
+///
+/// impl Rooms {
+///   async fn load(&self, room: String) -> std::io::Result<String> {
+///     Ok(room)
+///   }
+/// }
+///
+/// impl Chat for Rooms {
+///   async fn lookup(&self, id: u32) -> Result<String, SendError> {
+///     self.rooms.get(&id).cloned().ok_or(SendError::RoomNotFound)
+///   }
+///
+///   async fn read(&self, id: u32) -> Result<String, HandlerError<SendError>> {
+///     let room = self.lookup(id).await?;
+///     Ok(self.load(room).await.map_err(HandlerError::unexpected)?)
+///   }
+///
+///   async fn stream(&self, mut out: Yields<String>) -> Result<(), HandlerError<SendError>> {
+///     out.send(String::from("first")).await?;
+///     Err(SendError::RoomNotFound.into())
+///   }
+/// }
+///
+/// fn mapped(result: std::io::Result<()>) -> Result<(), HandlerError<SendError>> {
+///   result.map_err(SendError::from)?;
+///   Ok(())
+/// }
+/// ```
 #[diagnostic::on_unimplemented(message = "error detail `{Self}` must implement `pavia_server::service::ServiceError`")]
 pub trait ServiceError: ContractValue {
   /// Choose the status, public message, optional detail and trailers for this error.
   fn into_status(self) -> StatusError<Self>;
+}
+
+impl<E: ServiceError> From<E> for methods::HandlerError<E> {
+  fn from(error: E) -> Self {
+    Self::Status(error.into_status())
+  }
 }
 
 /// The caller's stream of items. Reading an item grants the caller more credit.
@@ -134,7 +222,9 @@ pub(crate) mod adapter {
   use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
 
   mod sealed {
-    use super::{Accepts, HandlerContext, HandlerError, Yields};
+    use super::{Accepts, HandlerContext, HandlerError, ServiceError, Yields};
+
+    pub struct Failing;
 
     pub trait Sealed<Args = ()> {}
 
@@ -142,7 +232,9 @@ pub(crate) mod adapter {
 
     impl Sealed for HandlerContext {}
 
-    impl<D> Sealed for HandlerError<D> {}
+    impl<D> Sealed<Failing> for HandlerError<D> {}
+
+    impl<E: ServiceError> Sealed<Failing> for E {}
 
     impl<T> Sealed for Accepts<T> {}
 
@@ -186,18 +278,23 @@ pub(crate) mod adapter {
   }
 
   #[diagnostic::on_unimplemented(
-    message = "expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`",
+    message = "expected `pavia_server::methods::HandlerError`, `HandlerError<D>` or `D` where `D: pavia_server::service::ServiceError`",
     label = "use a handler error here"
   )]
   /// Describes the error of a fallible service method.
   #[doc(hidden)]
-  pub trait Failure: sealed::Sealed {
+  pub trait Failure: sealed::Sealed<sealed::Failing> {
     /// The declared error detail, or `NoDetail` for an untyped error.
     type Detail;
     /// Adds the error detail type to the method signature when present.
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
     /// Converts any typed detail to a protocol value.
     fn into_handler_error(self) -> HandlerError<Value>;
+  }
+
+  /// Registers a fallible method with the conversion for its declared error.
+  pub fn declare_error<E: Failure, H>(build: impl FnOnce(fn(E) -> HandlerError<Value>) -> MethodEntry<H>) -> MethodEntry<H> {
+    E::declare(build(E::into_handler_error))
   }
 
   #[diagnostic::do_not_recommend]
@@ -223,6 +320,19 @@ pub(crate) mod adapter {
 
     fn into_handler_error(self) -> HandlerError<Value> {
       methods::into_handler_error(self, |detail| pavia_codec::to_value(&detail))
+    }
+  }
+
+  #[diagnostic::do_not_recommend]
+  impl<E: ServiceError> Failure for E {
+    type Detail = E;
+
+    fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
+      HandlerError::<E>::declare(entry)
+    }
+
+    fn into_handler_error(self) -> HandlerError<Value> {
+      HandlerError::from(self).into_handler_error()
     }
   }
 

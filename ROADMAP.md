@@ -70,8 +70,8 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C0.1 Spec review pass.** Read the whole spec; resolve or explicitly defer every item in §18 that affects M1-M7 (at least #2 method interning, #7 WS session flow control). Record decisions in the spec.
 - [ ] **C0.7 Minimal Rust client from day one.** Plan the sans-IO crate so a Rust client (used as the raw test client, the load generator and later the real client of M15) is the same code as the server's protocol side. It appears in M2 as the script runner and grows with each milestone.
 - [ ] **C0.2 Repository layout.** Rust workspace and a TypeScript workspace (monorepo or two repos; decide). At minimum: a sans-IO protocol crate, a server crate, an axum adapter crate, a TS runtime package, and a codegen entry point (cargo subcommand or standalone binary).
-- [ ] **C0.3 CI.** Rust: fmt, clippy `-D warnings`, tests. TS: typecheck, lint, tests. Both on every PR.
-- [ ] **C0.4 Vector format.** Define the file format for frame vectors, codec vectors and scripts (spec §17.2), with a README. Write 5 hand-made vectors to validate the format.
+- [x] **C0.3 CI.** Rust: fmt, clippy `-D warnings`, tests. TS: typecheck, lint, tests. Both on every PR.
+- [x] **C0.4 Vector format.** Define the file format for frame vectors, codec vectors and scripts (spec §17.2), with a README. Write 5 hand-made vectors to validate the format.
 - [ ] **C0.6 Scope statement.** README section: what Pavia is, conformance levels targeted for MVP, explicit non-goals.
 
 ### Exit criteria
@@ -90,18 +90,18 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ### Capabilities
 - [ ] **C0.5 Diagnostic tooling** (moved from M0; after C1.5). A `pavia` CLI that decodes hex/binary frames to diagnostic notation and back, built on the `wire` layer of `pavia-proto` rather than a decoder of its own. You'll use it constantly to author vectors and debug.
-- [ ] **C1.1 Varints** (§5.1): encode shortest form; decode any valid form; reject values above caller-supplied limits before allocating.
-- [ ] **C1.2 Frame codec** (§5.2): Type, Flags, Length, HeaderLength, Header, Data. Incremental decoding: accepts arbitrary byte chunks, yields complete frames, keeps remainders.
-- [ ] **C1.3 WS envelope** (§5.4): StreamId prefix; multiple frames per message; reject partial trailing frames.
-- [ ] **C1.4 Header sections** (§5.4.1): deterministic CBOR encoding with integer keys; decoding that rejects indefinite lengths, enforces size and depth limits, and ignores unknown keys.
-- [ ] **C1.5 Typed frame model** for every frame type in the registry (§5.6) with every header field in §5.7, required/optional per the spec. Unknown must-understand types → error; extension types (0x80-0xFF) → skipped.
-- [ ] **C1.6 Flags:** emit 0; ignore unknown bits on receive.
-- [ ] **C1.7 Direction and stream-kind validation** (§5.6): a helper that reports whether a frame is allowed on a given stream kind (control / call / lane / datagram) from a given side.
-- [ ] **C1.8 Call stream state machine** (§6.3) as pure state: given shape, role and a frame, return next state or a protocol error. Covers all four shapes, terminal frames, early callee termination, CANCEL, frames after terminal.
-- [ ] **C1.9 WS stream ID rules** (§6.1): parity per initiator, strictly increasing, closed-ID tolerance, never-opened-ID error.
-- [ ] **C1.10 Dynamic codec values:** encode/decode data sections for `cbor` and `json` as untyped values (typed mapping comes in M4). JSON: UTF-8 validation.
+- [x] **C1.1 Varints** (§5.1): encode shortest form; decode any valid form; reject values above caller-supplied limits before allocating.
+- [x] **C1.2 Frame codec** (§5.2): Type, Flags, Length, HeaderLength, Header, Data. Incremental decoding: accepts arbitrary byte chunks, yields complete frames, keeps remainders.
+- [x] **C1.3 WS envelope** (§5.4): StreamId prefix; multiple frames per message; reject partial trailing frames.
+- [x] **C1.4 Header sections** (§5.4.1): deterministic CBOR encoding with integer keys; decoding that rejects indefinite lengths, enforces size and depth limits, and ignores unknown keys.
+- [x] **C1.5 Typed frame model** for every frame type in the registry (§5.6) with every header field in §5.7, required/optional per the spec. Unknown must-understand types → error; extension types (0x80-0xFF) → skipped.
+- [x] **C1.6 Flags:** emit 0; ignore unknown bits on receive.
+- [x] **C1.7 Direction and stream-kind validation** (§5.6): a helper that reports whether a frame is allowed on a given stream kind (control / call / lane / datagram) from a given side.
+- [x] **C1.8 Call stream state machine** (§6.3) as pure state: given shape, role and a frame, return next state or a protocol error. Covers all four shapes, terminal frames, early callee termination, CANCEL, frames after terminal.
+- [x] **C1.9 WS stream ID rules** (§6.1): parity per initiator, strictly increasing, closed-ID tolerance, never-opened-ID error.
+- [x] **C1.10 Dynamic codec values:** encode/decode data sections for `cbor` and `json` as untyped values (typed mapping comes in M4). JSON: UTF-8 validation.
 - [ ] **C1.11 WT datagram encoding** (§11.3) and DATAGRAM/DGRAM_BIND frames, even though they're used much later.
-- [ ] **C1.12 Error model** that distinguishes: session-fatal (PROTOCOL_ERROR, FRAME_TOO_LARGE), ignorable, and per-call errors. An undecodable data section outside CALL and NOTIFY is per call or per message, never session-fatal (§8.10): ITEM at the callee → ERROR INVALID_ARGUMENT; RESULT, ITEM or ERROR detail at the caller → local INTERNAL plus CANCEL if open; PUBLICATION, PRESENCE, snapshot or DATAGRAM value → dropped with a local error event.
+- [x] **C1.12 Error model** that distinguishes: session-fatal (PROTOCOL_ERROR, FRAME_TOO_LARGE), ignorable, and per-call errors. An undecodable data section outside CALL and NOTIFY is per call or per message, never session-fatal (§8.10): ITEM at the callee → ERROR INVALID_ARGUMENT; RESULT, ITEM or ERROR detail at the caller → local INTERNAL plus CANCEL if open; PUBLICATION, PRESENCE, snapshot or DATAGRAM value → dropped with a local error event.
 - [ ] **C1.13 Sequencing model** (§7.8): per-lane, per-direction counters and `ack` maps as pure data structures with a bounded replay buffer, testable without IO. `seq` is assigned when a frame is first written to a transport; a sequenced frame without `seq`, or one that skips ahead on a lane not listed in `lost`, is a PROTOCOL_ERROR. Used from M11 but designed now so frame types carry `seq`/`ack` from the start.
 - [ ] **C1.14 Tag and depth strictness** (§12.3, §14): headers reject tags; typed data accepts only declared tags; depth limits on data sections.
 
@@ -126,27 +126,27 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §4.1, §4.3, §6.2, §7.1-7.4, §7.7, §7.10, §15.1.
 
 ### Capabilities
-- [ ] **C2.1 Endpoint** accepts WebSocket upgrades on the configured path with subprotocol `pavia.1`; refuses upgrades without it with 400.
+- [x] **C2.1 Endpoint** accepts WebSocket upgrades on the configured path with subprotocol `pavia.1`; refuses upgrades without it with 400.
 - [x] **C2.2 Origin validation** against an allow-list (403 when not allowed); requests without `Origin` are not subject to it; loopback exemption for development.
-- [ ] **C2.3 Binary-only:** a text message → CLOSE PROTOCOL_ERROR.
-- [ ] **C2.4 HELLO parsing and handshake timeout** (default 10 s from transport accept until WELCOME, REJECT or CLOSE is sent, covering authentication and the on-connect hook → HANDSHAKE_TIMEOUT).
-- [ ] **C2.5 Version and codec negotiation;** no overlap → REJECT UNSUPPORTED_VERSION.
-- [ ] **C2.6 Capability negotiation:** grant the subset implemented so far; reject later use of ungranted capabilities with PROTOCOL_ERROR.
-- [ ] **C2.7 Authentication hook:** HELLO `auth` (and upgrade-request cookies) passed to a user-supplied authenticator; failure → REJECT UNAUTHENTICATED/FORBIDDEN; success → principal attached to the session.
-- [ ] **C2.8 WELCOME** with session ID (public, unique), limits, `hb`, `idle`, `window`, granted caps, optional `user`.
+- [x] **C2.3 Binary-only:** a text message → CLOSE PROTOCOL_ERROR.
+- [x] **C2.4 HELLO parsing and handshake timeout** (default 10 s from transport accept until WELCOME, REJECT or CLOSE is sent, covering authentication and the on-connect hook → HANDSHAKE_TIMEOUT).
+- [x] **C2.5 Version and codec negotiation;** no overlap → REJECT UNSUPPORTED_VERSION.
+- [x] **C2.6 Capability negotiation:** grant the subset implemented so far; reject later use of ungranted capabilities with PROTOCOL_ERROR.
+- [x] **C2.7 Authentication hook:** HELLO `auth` (and upgrade-request cookies) passed to a user-supplied authenticator; failure → REJECT UNAUTHENTICATED/FORBIDDEN; success → principal attached to the session.
+- [x] **C2.8 WELCOME** with session ID (public, unique), limits, `hb`, `idle`, `window`, granted caps, optional `user`.
 - [ ] **C2.9 Pre-handshake discipline:** only HELLO accepted before WELCOME; nothing but WELCOME/REJECT/CLOSE sent.
-- [ ] **C2.10 Heartbeat:** PING after `hb` ms of send silence; PONG echo (≤8 bytes) always answered, even under load.
-- [ ] **C2.11 Idle timeout:** nothing received for `idle` → CLOSE IDLE_TIMEOUT.
-- [ ] **C2.12 Frame size limit:** frame > `max_frame` → CLOSE FRAME_TOO_LARGE, checked before buffering the payload.
-- [ ] **C2.13 CLOSE handling** both directions with WS close code `4000 + code`; peer-initiated WS close without CLOSE treated as transport loss (session ends, since resumption isn't implemented yet).
-- [ ] **C2.14 Session registry:** sessions are registered after WELCOME and removed exactly once on end.
-- [ ] **C2.15 Contract fingerprint exchange** plumbing (policy `warn` only for now; manifests arrive in M4).
+- [x] **C2.10 Heartbeat:** PING after `hb` ms of send silence; PONG echo (≤8 bytes) always answered, even under load.
+- [x] **C2.11 Idle timeout:** nothing received for `idle` → CLOSE IDLE_TIMEOUT.
+- [x] **C2.12 Frame size limit:** frame > `max_frame` → CLOSE FRAME_TOO_LARGE, checked before buffering the payload.
+- [x] **C2.13 CLOSE handling** both directions with WS close code `4000 + code`; peer-initiated WS close without CLOSE treated as transport loss (session ends, since resumption isn't implemented yet).
+- [x] **C2.14 Session registry:** sessions are registered after WELCOME and removed exactly once on end.
+- [x] **C2.15 Contract fingerprint exchange** plumbing (policy `warn` only for now; manifests arrive in M4).
 - [ ] **C2.16 Server-at-capacity:** max sessions limit → REJECT LIMIT_EXCEEDED with `retry`.
 - [ ] **C2.17 Pre-WELCOME pipelining** (§4.1): frames after HELLO are buffered up to the pre-auth limit (at least 64 KiB, the budget every client may pipeline), processed in order after WELCOME, discarded on REJECT; LIMIT_EXCEEDED when the buffer overflows. `max_frame` and `window` are never advertised below 64 KiB.
-- [ ] **C2.18 0-RTT:** early data is never processed (disable 0-RTT on the TLS/QUIC listener or defer reads); `permessage-deflate` is never negotiated; `426` for plain HTTP on the path.
+- [x] **C2.18 0-RTT:** early data is never processed (disable 0-RTT on the TLS/QUIC listener or defer reads); `permessage-deflate` is never negotiated; `426` for plain HTTP on the path.
 - [ ] **C2.19 Inbound backpressure** (§4.3): stop reading above the unprocessed-bytes limit and pause the idle timer; resume within the grace period or SLOW_CONSUMER.
 - [ ] **C2.20 Address-level rate limits:** handshakes per source address (429 with `Retry-After`); PING rate limit per session (§7.4).
-- [ ] **C2.21 Session ID** format and uniqueness (§7.2), generated so it stays unique across nodes without coordination.
+- [x] **C2.21 Session ID** format and uniqueness (§7.2), generated so it stays unique across nodes without coordination.
 
 ### Tests
 - **Script conformance (server runner):** one script per capability, including negative cases (text frame, no subprotocol, HELLO timeout, oversized frame, bad Origin, unknown must-understand frame, extension frame ignored).
@@ -168,21 +168,21 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §6.3 (unary), §6.5, §8 (except streaming shapes), §9.1, §15.2.
 
 ### Capabilities
-- [ ] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M8.
-- [ ] **C3.2 Unary calls** (client → server): CALL → handler → RESULT; argument array decoding into handler parameters.
-- [ ] **C3.3 Callee validation order** (§8.2): RESOURCE_EXHAUSTED (concurrency, first), UNIMPLEMENTED, INVALID_ARGUMENT (shape), INVALID_ARGUMENT (args), then authorization (hook placeholder).
-- [ ] **C3.4 Structured errors** (§8.4): status code + message + optional typed detail; unexpected failures and panics → INTERNAL with a generic message unless development mode is on.
-- [ ] **C3.5 Panic isolation:** a panicking handler produces ERROR INTERNAL; session and server survive.
-- [ ] **C3.6 Concurrency:** calls on different streams run concurrently; `max_calls` enforced (§6.5) with RESOURCE_EXHAUSTED.
-- [ ] **C3.7 Deadlines** (§8.6): server-side timer → handler cancelled → DEADLINE_EXCEEDED; optional server default/max deadline.
-- [ ] **C3.8 CANCEL for unary** (§8.5): handler cancelled; ERROR CANCELLED unless terminal already sent.
+- [x] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M8.
+- [x] **C3.2 Unary calls** (client → server): CALL → handler → RESULT; argument array decoding into handler parameters.
+- [x] **C3.3 Callee validation order** (§8.2): RESOURCE_EXHAUSTED (concurrency, first), UNIMPLEMENTED, INVALID_ARGUMENT (shape), INVALID_ARGUMENT (args), then authorization (hook placeholder).
+- [x] **C3.4 Structured errors** (§8.4): status code + message + optional typed detail; unexpected failures and panics → INTERNAL with a generic message unless development mode is on.
+- [x] **C3.5 Panic isolation:** a panicking handler produces ERROR INTERNAL; session and server survive.
+- [x] **C3.6 Concurrency:** calls on different streams run concurrently; `max_calls` enforced (§6.5) with RESOURCE_EXHAUSTED.
+- [x] **C3.7 Deadlines** (§8.6): server-side timer → handler cancelled → DEADLINE_EXCEEDED; optional server default/max deadline.
+- [x] **C3.8 CANCEL for unary** (§8.5): handler cancelled; ERROR CANCELLED unless terminal already sent.
 - [ ] **C3.9 Metadata** (§8.7): exposed to handlers; `traceparent` propagated into tracing spans. A name outside `[a-z0-9-]` is a malformed header (PROTOCOL_ERROR); unknown `pavia-*` names are ignored.
-- [ ] **C3.10 Notifications client → server** (§9.1): dispatched, never answered, errors only logged.
-- [ ] **C3.11 Server → caller notifications** from inside a handler (NOTIFY on stream 0).
-- [ ] **C3.12 Server-initiated unary calls** (§8.8, capability `server-calls`): server opens an odd stream ID, awaits RESULT/ERROR; respects the client's `max_calls`; failure paths (client UNIMPLEMENTED, session ends mid-call → local UNAVAILABLE, deadline).
+- [x] **C3.10 Notifications client → server** (§9.1): dispatched, never answered, errors only logged.
+- [x] **C3.11 Server → caller notifications** from inside a handler (NOTIFY on stream 0).
+- [x] **C3.12 Server-initiated unary calls** (§8.8, capability `server-calls`): server opens an odd stream ID, awaits RESULT/ERROR; respects the client's `max_calls`; failure paths (client UNIMPLEMENTED, session ends mid-call → local UNAVAILABLE, deadline).
 - [ ] **C3.13 Ordering non-guarantee documented** (§8.9) in the server docs.
 - [ ] **C3.14 `json` codec** end to end for debugging (session negotiates `json`, every data section is JSON).
-- [ ] **C3.15 `nx` flag** (§8.4): set on every pre-dispatch failure and on UNAVAILABLE after GOAWAY; never set once a handler has started.
+- [x] **C3.15 `nx` flag** (§8.4): set on every pre-dispatch failure and on UNAVAILABLE after GOAWAY; never set once a handler has started.
 - [ ] **C3.16 CANCEL race** (§8.5): CANCEL after a terminal frame is ignored; duplicate CANCEL ignored.
 - [ ] **C3.17 Stream open/CANCEL rate limit** (§6.5; CALL and LANE_OPEN both count as opens) → LIMIT_EXCEEDED; notification rate limit (§16). Every rate is a token bucket: capacity is the stated count, refill is count divided by the period.
 - [ ] **C3.18 Idempotency keys** (§8.7, capability `idempotency`): pluggable outcome store with an in-memory implementation; entries keyed by (principal, or session ID for anonymous sessions; method; key); only RESULT and handler ERRORs are stored, never CANCELLED, DEADLINE_EXCEEDED or `nx` errors; a duplicate while the first call runs → ERROR ABORTED `nx: true`; a key over 128 bytes → INVALID_ARGUMENT `nx: true`; retention window. Without the capability the key is ordinary metadata, not an error.
@@ -205,25 +205,25 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §12 (all), §4.4 (WebSocket-only path for now), §5.5.
 
 ### Capabilities: Rust side
-- [ ] **C4.1 Type system mapping** (§12.1): every contract type derivable from Rust types (a trait implemented for primitives, std collections, and via derive for user structs/enums). Unsupported Rust shapes are compile-time errors, not runtime surprises.
-- [ ] **C4.2 Typed codec mapping** (§12.3) for both `cbor` and `json`, including the tricky rows: `i64`/`u64` as JSON strings, timestamps (CBOR tag 1, integer for whole seconds, otherwise the shortest float that keeps milliseconds / RFC 3339), UUID (tag 37 / string), bytes (base64url in JSON), enums externally tagged, optional fields omitted.
-- [ ] **C4.3 Manifest export** (§12.2) from registered services, client methods, (declared-but-unused) channels and datagram topics. Deterministic output; optional fields equal to their default are omitted. Service, method, type, field, variant and datagram topic names match `[A-Za-z_][A-Za-z0-9_]*`.
-- [ ] **C4.4 Fingerprint** (§12.5): SHA-256 over RFC 8785 canonical JSON; canonicalization rejects `null`, default values (an empty `params` included) and named-entry arrays not sorted by name (§12.2); sent in WELCOME; `warn`/`strict` policy (§7.2); under `strict` a HELLO without `contract` is a mismatch; a server without a manifest omits the fingerprint and never rejects.
-- [ ] **C4.5 Well-known endpoint** (§12.6): `ETag` is the lowercase hex fingerprint as a strong tag; disabled by a config flag, then 404 on every HTTP version.
+- [x] **C4.1 Type system mapping** (§12.1): every contract type derivable from Rust types (a trait implemented for primitives, std collections, and via derive for user structs/enums). Unsupported Rust shapes are compile-time errors, not runtime surprises.
+- [x] **C4.2 Typed codec mapping** (§12.3) for both `cbor` and `json`, including the tricky rows: `i64`/`u64` as JSON strings, timestamps (CBOR tag 1, integer for whole seconds, otherwise the shortest float that keeps milliseconds / RFC 3339), UUID (tag 37 / string), bytes (base64url in JSON), enums externally tagged, optional fields omitted.
+- [x] **C4.3 Manifest export** (§12.2) from registered services, client methods, (declared-but-unused) channels and datagram topics. Deterministic output; optional fields equal to their default are omitted. Service, method, type, field, variant and datagram topic names match `[A-Za-z_][A-Za-z0-9_]*`.
+- [x] **C4.4 Fingerprint** (§12.5): SHA-256 over RFC 8785 canonical JSON; canonicalization rejects `null`, default values (an empty `params` included) and named-entry arrays not sorted by name (§12.2); sent in WELCOME; `warn`/`strict` policy (§7.2); under `strict` a HELLO without `contract` is a mismatch; a server without a manifest omits the fingerprint and never rejects.
+- [x] **C4.5 Well-known endpoint** (§12.6): `ETag` is the lowercase hex fingerprint as a strong tag; disabled by a config flag, then 404 on every HTTP version.
 - [x] **C4.6 Unknown struct fields ignored; closed enums reject unknown variants; open enums map them to the catch-all** (§12.1). A variant named `Unknown` in an open enum is a validation error; the catch-all is decode-only and encoding it is a local error.
 - [ ] **C4.6a Fingerprint scope** (§12.5): `docs` and `name` stripped before canonicalization; a docs-only change must not change the fingerprint (test it).
 - [ ] **C4.6b Contract compatibility checker on files** (§12.7). `pavia contract diff old.json new.json` lists each change with its path and rule. A breaking change, including any change the table leaves unlisted, gives exit code 1. `--json` writes a report for CI.
   - [ ] Fetch a published manifest and accept URLs in the diff and code generation commands.
 
 ### Capabilities: generator
-- [ ] **C4.7 TypeScript generation** (§12.4): types, service proxies (unary + notify now; streaming signatures stubbed until M5), client method handler registration, typed errors with detail, fingerprint constant.
-- [ ] **C4.8 Name mapping:** wire names preserved; any idiomatic renaming is reversible.
+- [x] **C4.7 TypeScript generation** (§12.4): types, service proxies (unary + notify now; streaming signatures stubbed until M5), client method handler registration, typed errors with detail, fingerprint constant.
+- [x] **C4.8 Name mapping:** wire names preserved; any idiomatic renaming is reversible.
 - [ ] **C4.9 Golden generator tests:** a fixed manifest produces byte-identical TS output (snapshot tests).
 
 ### Capabilities: TypeScript runtime
-- [ ] **C4.10 WebSocket binding** (§4.3): framing, stream IDs, handshake, heartbeat, idle detection, close codes.
-- [ ] **C4.11 Call API:** promises, `AbortSignal` → CANCEL, client-side deadline enforcement, metadata.
-- [ ] **C4.12 Server-initiated calls and notifications** dispatched to registered handlers; missing handler → ERROR UNIMPLEMENTED.
+- [x] **C4.10 WebSocket binding** (§4.3): framing, stream IDs, handshake, heartbeat, idle detection, close codes.
+- [x] **C4.11 Call API:** promises, `AbortSignal` → CANCEL, client-side deadline enforcement, metadata.
+- [x] **C4.12 Server-initiated calls and notifications** dispatched to registered handlers; missing handler → ERROR UNIMPLEMENTED.
 - [ ] **C4.13 Reconnect policy** (new session on loss; resumption is M11) with backoff and jitter, surfaced as connection state events.
 - [ ] **C4.14 Bundle size budget** declared and tracked in CI (pick a number and hold it).
 - [ ] **C4.15 Background-tab liveness** (§7.4): PONG from the receive path, no timer-based server-death verdict without a probing PING; `bufferedAmount` high-water mark as send backpressure (§4.3).
@@ -253,16 +253,16 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §6.3 (all shapes), §6.4, §8.3, §8.5-8.6 for streams.
 
 ### Capabilities
-- [ ] **C5.1 Server stream** (shape 1): ITEM* then END; ERROR at any point; typed items.
-- [ ] **C5.2 Client stream** (shape 2): caller ITEM* END; callee RESULT/ERROR; callee may terminate early: its RESULT or ERROR completes the call, the caller stops sending and late frames land on a closed stream (§6.3).
-- [ ] **C5.3 Bidirectional** (shape 3): both halves independent.
+- [x] **C5.1 Server stream** (shape 1): ITEM* then END; ERROR at any point; typed items.
+- [x] **C5.2 Client stream** (shape 2): caller ITEM* END; callee RESULT/ERROR; callee may terminate early: its RESULT or ERROR completes the call, the caller stops sending and late frames land on a closed stream (§6.3).
+- [x] **C5.3 Bidirectional** (shape 3): both halves independent.
 - [ ] **C5.4 All shapes server → client** (server-initiated streaming calls).
-- [ ] **C5.5 WS credit** (§6.4): initial `window`; ITEM data consumes credit; CREDIT granted as the **application** consumes; sender blocks when out of credit; violation → PROTOCOL_ERROR; items larger than the window wait for CREDIT; items whose frame exceeds `max_frame` are rejected locally (RESOURCE_EXHAUSTED) and the call stays open (§6.4).
+- [x] **C5.5 WS credit** (§6.4): initial `window`; ITEM data consumes credit; CREDIT granted as the **application** consumes; sender blocks when out of credit; violation → PROTOCOL_ERROR; items larger than the window wait for CREDIT; items whose frame exceeds `max_frame` are rejected locally (RESOURCE_EXHAUSTED) and the call stays open (§6.4).
 - [ ] **C5.6 Cancellation of streams:** caller CANCEL stops the producer promptly (measurable); callee early termination stops the caller's producer.
 - [ ] **C5.7 Deadlines** cover the whole stream.
-- [ ] **C5.8 Session end** cancels every stream in both directions, with local UNAVAILABLE on the caller side.
+- [x] **C5.8 Session end** cancels every stream in both directions, with local UNAVAILABLE on the caller side.
 - [ ] **C5.9 Frames after terminal** → PROTOCOL_ERROR; frames for closed stream IDs ignored.
-- [ ] **C5.10 TS runtime:** `AsyncIterable` in and out; `for await` + `break` sends CANCEL; backpressure honors consumer speed.
+- [x] **C5.10 TS runtime:** `AsyncIterable` in and out; `for await` + `break` sends CANCEL; backpressure honors consumer speed.
 - [ ] **C5.11 Client-side `window` and `max_frame`** from HELLO govern server → client streams (§6.4); each side's limits bound what is sent to it.
 - [ ] **C5.12 Sender scheduling** (§6.6): priority classes on the single WebSocket writer; write batching: flush on queue drain; WebSocket message size cap (§4.3).
 
@@ -286,17 +286,17 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §13.1-13.6.
 
 ### Capabilities
-- [ ] **C6.1 Targets** (§13.1): All, Session(s), User(s), Group(s), each with Except.
+- [x] **C6.1 Targets** (§13.1): All, Session(s), User(s), Group(s), each with Except.
 - [ ] **C6.2 Deduplication:** a session matched several ways receives a message once.
-- [ ] **C6.3 Groups** (§13.2): add/remove idempotent, case-sensitive, per-session, cleared on session end.
-- [ ] **C6.4 Users** (§13.3): user ID from the principal (`Principal::for_user`), 1 to 255 bytes of UTF-8 compared byte for byte; anonymous sessions never matched.
-- [ ] **C6.5 Context handle:** a cloneable handle usable from any task (background jobs, plain HTTP handlers) supporting every target, group operations, and server-initiated calls to a single session (unknown or ended session → local NOT_FOUND `nx: true`).
-- [ ] **C6.6 Broker boundary:** a trait/abstraction for "deliver to targets, group membership, session lookup" with an in-memory implementation. The multi-node implementation (M16) plugs in here; design it now.
+- [x] **C6.3 Groups** (§13.2): add/remove idempotent, case-sensitive, per-session, cleared on session end.
+- [x] **C6.4 Users** (§13.3): user ID from the principal (`Principal::for_user`), 1 to 255 bytes of UTF-8 compared byte for byte; anonymous sessions never matched.
+- [x] **C6.5 Context handle:** a cloneable handle usable from any task (background jobs, plain HTTP handlers) supporting every target, group operations, and server-initiated calls to a single session (unknown or ended session → local NOT_FOUND `nx: true`).
+- [x] **C6.6 Broker boundary:** a trait/abstraction for "deliver to targets, group membership, session lookup" with an in-memory implementation. The multi-node implementation (M16) plugs in here; design it now.
 - [ ] **C6.7 Lifecycle hooks** (§13.4): on-connect (before WELCOME, may reject, may join groups; joins take effect when WELCOME is sent and are discarded on REJECT) and on-disconnect (exactly once, at session end).
 - [ ] **C6.8 Outbound queue and slow consumers** (§13.5): bounded stream-0 queue; over the bound, datagrams are dropped and history publications replaced by UNSUBSCRIBED code 2 while other frames queue up to a hard cap (default 2 × the bound); CLOSE SLOW_CONSUMER at the hard cap or after the grace period; PING/PONG/CLOSE bypass; one slow session never delays others.
 - [ ] **C6.9 Encode once** (§13.6): a broadcast encodes its data section once per codec.
 - [ ] **C6.10 Fan-out call helper** (optional): call a client method on many sessions and aggregate results (independent calls on the wire).
-- [ ] **C6.12 Handler reads:** a handler reads the caller's principal and whether its own session is in a group.
+- [x] **C6.12 Handler reads:** a handler reads the caller's principal and whether its own session is in a group.
 
 ### Tests
 - **Scripts with many sessions:** N raw clients; assert exact recipients per target, including "received nothing" assertions.
@@ -317,7 +317,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Goal:** something another Rust developer can drop into an axum app. Application state, the public API review and the MVP documentation moved to M8, which closes the MVP, because they build on the macros and templates added there.
 
 ### Capabilities
-- [ ] **C7.1 Mounting:** one call mounts an endpoint at a path; multiple endpoints per app.
+- [x] **C7.1 Mounting:** one call mounts an endpoint at a path; multiple endpoints per app.
 - **C7.2 App state:** moved to M8 as C8.8.
 - [x] **C7.3 Request context:** headers, cookies and extensions of the upgrade request available to the authenticator, released when authentication ends. The on-connect hook receives the same context with C6.7.
 - [ ] **C7.4 Coexistence** with user tower middleware (tracing, CORS for the well-known endpoint, compression that must not break upgrades).
@@ -348,16 +348,17 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 None of this changes the wire. The typed path produces the frames and the manifest that the untyped path produces, wire names always come from the manifest, and misuse fails at compile time.
 
 ### Capabilities
-- [ ] **C8.1 Typed values:** a data-model trait in `pavia-contract`, implemented by `#[derive(Contract)]`, turns Rust values into typed values and back, with `pavia-codec` as the format (after C4.6). Every §12.3 row round-trips with the bytes of the untyped path.
+- [x] **C8.1 Typed values:** a data-model trait in `pavia-contract`, implemented by `#[derive(Contract)]`, turns Rust values into typed values and back, with `pavia-codec` as the format (after C4.6). Every §12.3 row round-trips with the bytes of the untyped path.
 - [ ] **C8.2 `#[service]` / `#[client]` macros** (moved from Ergonomics, old code C17.1; after C8.1) in the `pavia-macros` crate, turning Rust traits into registrations and manifest entries. The macros are the one documented way to register services; the registry types move under a hidden internal module.
 - [ ] **C8.3 Error ergonomics** (moved from Ergonomics, old code C17.4; after C8.2): `?`-friendly mapping from user error types to status codes and typed details.
 - [ ] **C8.4 Typed client proxies for the current session** (after C8.2): calling a client method or notifying the caller of a handler is a typed Rust call, not a string. The proxy carries a target parameter; the other target kinds are C18.2.
-- [ ] **C8.5 Committed manifest kept current with one call:** one function in `pavia_server::manifest` renders the registry, compares it with the committed file and rewrites it on request, replacing the three copies of that test. States how the committed file relates to the served manifest of §12.6.
-- [ ] **C8.6 Client package entries:** `@pavia/client` splits into an app entry, a generated-code entry (`@pavia/client/generated`) and a wire entry (`@pavia/client/wire`), each export in exactly one.
+- [x] **C8.5 Committed manifest kept current with one call:** one function in `pavia_server::manifest` renders the registry, compares it with the committed file and rewrites it on request, replacing the three copies of that test. States how the committed file relates to the served manifest of §12.6.
+- [x] **C8.6 Client package entries:** `@pavia/client` splits into an app entry, a generated-code entry (`@pavia/client/generated`) and a wire entry (`@pavia/client/wire`), each export in exactly one.
 - [ ] **C8.7 `pavia new`** (after C7.1, C4.6b, C2.2, C8.2, C8.5 and C8.6): `pavia new server <name>` and `pavia new client <name>` write a greeter server on the axum mount and a Node client that each run right after generation. The generated server starts with safe defaults: manifest publication off, and the Origin allow-list (C2.2) on with only loopback allowed. The templates are the one source of the getting-started code.
-- [ ] **C8.8 App state** (moved from M7, old code C7.2; after C8.2 and C7.1): reachable from handlers as the `&self` of the service impl; the axum side mounts the service values the app built, so handlers never depend on axum's `State`.
+- [x] **C8.8 App state** (moved from M7, old code C7.2; after C8.2 and C7.1): reachable from handlers as the `&self` of the service impl; the axum side mounts the service values the app built, so handlers never depend on axum's `State`.
 - [ ] **C8.9 Public API review** (moved from M7, old code C7.7; after C8.2, C8.3, C8.4, C8.5, C8.8 and C7.3): no axum types in service-facing APIs; everything public documented, except `#[doc(hidden)]` macro support. The review covers the APIs added in M2 to M8, the macros and typed values included.
-- [ ] **C8.10 MVP documentation** (moved from M7, old code C7.9; after C8.7, C8.9 and C7.8): getting started (Rust + TS) from the `pavia new` templates, codegen workflow, binding and codec notes, known limitations.
+- [ ] **C8.10 MVP documentation** (moved from M7, old code C7.9; after C8.7, C8.9, C7.8 and C8.11): getting started (Rust + TS) from the `pavia new` templates, codegen workflow, binding and codec notes, known limitations.
+- [x] **C8.11 Conformance report** ([#516](https://github.com/wolfware-labs/pavia/issues/516)). Each script names the levels it tests. CI checks the [README matrix](README.md#conformance) and each implementation's claims against a fresh run.
 
 ### Tests
 - The typed path produces what the untyped path produces: the typed values of C8.1 round-trip the codec vectors with the same bytes, and a service declared with the macros exports the same manifest as the registry it replaces.
@@ -655,7 +656,7 @@ C18.1 and C18.4 retired: they moved to M8 as C8.2 and C8.3.
 
 Levels describe features (spec §17.1); bindings and codecs are the columns, so there is no WebTransport row. The Multi-node column runs WS / cbor and WT / cbor.
 
-Each cell is run with the TS client (three browser engines) and the Rust client.
+Track this matrix separately for each implementation. Each claim covers one level, binding and codec. The [README](README.md#conformance) reports the Rust server and the TypeScript client on WebSocket. A TypeScript claim also requires passing browser cases in Chromium, Firefox and WebKit. The Rust client will have its own results.
 
 ## Appendix B: Recurring pitfalls
 

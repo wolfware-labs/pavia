@@ -234,12 +234,22 @@ impl HandlerContext {
     }
   }
 
+  pub(crate) const fn session(&self) -> &Handle {
+    &self.session
+  }
+
   pub(crate) const fn codec(&self) -> Codec {
     self.codec
   }
 
   pub(crate) const fn limits(&self) -> DataLimits {
     self.limits
+  }
+
+  /// Borrow the calling session as the target of a typed client proxy.
+  #[must_use]
+  pub fn calling_session(&self) -> crate::service::CallingSession<'_> {
+    crate::service::CallingSession::new(self)
   }
 
   /// The endpoint handle. Clone it to send from a background task.
@@ -362,6 +372,8 @@ pub(crate) enum Undeclared {
   /// No client method of that name is declared.
   #[error("the client declares no method of this name")]
   Method,
+  #[error("the method is registered for another client declaration")]
+  OtherDeclaration,
   /// A call to a method declared as a notification.
   #[error("the client method takes NOTIFY, not CALL")]
   NotACall,
@@ -389,7 +401,11 @@ impl Undeclared {
   /// Checks a server call of `method` with `given` arguments against the client declarations
   /// `client`.
   pub(crate) fn check_call(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
-    let entry = client.get(method).ok_or(Self::Method)?;
+    Self::call(client.get(method).ok_or(Self::Method)?, given)
+  }
+
+  pub(crate) fn call(registration: &ClientRegistration, given: usize) -> Result<(), Self> {
+    let entry = &registration.entry;
     match entry.kind() {
       Kind::Call { shape: Shape::Unary, .. } => Self::count(entry, given),
       Kind::Call { shape, .. } => Err(Self::NotUnary { shape }),
@@ -400,7 +416,11 @@ impl Undeclared {
   /// Checks a notification of `method` with `given` arguments against the client declarations
   /// `client`.
   pub(crate) fn check_notify(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
-    let entry = client.get(method).ok_or(Self::Method)?;
+    Self::notify(client.get(method).ok_or(Self::Method)?, given)
+  }
+
+  pub(crate) fn notify(registration: &ClientRegistration, given: usize) -> Result<(), Self> {
+    let entry = &registration.entry;
     match entry.kind() {
       Kind::Notify => Self::count(entry, given),
       Kind::Call { .. } => Err(Self::NotANotification),
@@ -583,14 +603,23 @@ pub enum RegisterError {
   Types(Vec<TypeError>),
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ClientRegistration {
+  entry: MethodEntry<()>,
+  pub(crate) binding: Option<(TypeId, Arc<Typing>)>,
+}
+
 /// The client methods a server declares, by name, shared by every session that calls or notifies
 /// them.
-pub(crate) type ClientMethods = HashMap<MethodName, MethodEntry<()>>;
+pub(crate) type ClientMethods = HashMap<MethodName, ClientRegistration>;
 
 pub(crate) mod registration {
-  use pavia_contract::TypeTable;
+  use std::sync::Arc;
 
-  use super::{Handler, MethodEntry, MethodName, MethodRegistry, RegisterError};
+  use pavia_contract::TypeTable;
+  use pavia_contract::schema::Types;
+
+  use super::{Handler, MethodEntry, MethodName, MethodRegistry, RegisterError, TypeId, Typing};
   use crate::manifest::{resolve_client_method, resolve_server_method, sorted};
   use crate::service::Services;
 
@@ -600,12 +629,25 @@ pub(crate) mod registration {
     Server(Vec<(&'static str, MethodEntry<Handler>)>),
     /// Methods the client handles.
     Client(Vec<(&'static str, MethodEntry<()>)>),
+    /// Client methods associated with a generated proxy.
+    TypedClient(TypeId, Vec<(&'static str, MethodEntry<()>)>),
+  }
+
+  /// Associates a batch of client methods with its declaration type.
+  pub fn register_typed_client<C: 'static>(entries: Vec<(&'static str, MethodEntry<()>)>) -> Batch {
+    Batch::TypedClient(TypeId::of::<C>(), entries)
   }
 
   /// Registers the entire batch after checking its names, signatures and types against the existing services.
   pub fn register_service(services: &mut Services, batch: Batch) -> Result<(), RegisterError> {
     let mut staged = MethodRegistry::new();
     let methods = &mut services.registry;
+    let identity = match &batch {
+      Batch::TypedClient(id, _) => Some(*id),
+      _ => None,
+    };
+    let mut client_types = Types::new();
+    let mut bindings = Vec::new();
     match batch {
       Batch::Server(entries) => {
         for (name, entry) in entries {
@@ -616,15 +658,19 @@ pub(crate) mod registration {
           staged.register_typed(name, entry)?;
         }
       }
-      Batch::Client(entries) => {
+      Batch::Client(entries) | Batch::TypedClient(_, entries) => {
         for (name, entry) in entries {
           let name = MethodName::parse(name)?;
           if methods.client_method(name.as_str()).is_some() || staged.client_method(name.as_str()).is_some() {
             return Err(RegisterError::Duplicate(name));
           }
           let mut scratch = TypeTable::new();
-          resolve_client_method(&name, &entry, &mut scratch).map_err(RegisterError::Signatures)?;
-          scratch.finish().map_err(RegisterError::Types)?;
+          let method = resolve_client_method(&name, &entry, &mut scratch).map_err(RegisterError::Signatures)?;
+          let types = scratch.finish().map_err(RegisterError::Types)?;
+          if identity.is_some() {
+            client_types.extend(types);
+            bindings.push((name.clone(), method));
+          }
           staged.register_client_entry(name, entry)?;
         }
       }
@@ -637,6 +683,12 @@ pub(crate) mod registration {
       resolve_client_method(name, entry, &mut table).map_err(RegisterError::Signatures)?;
     }
     table.finish().map_err(RegisterError::Types)?;
+    if let Some(id) = identity {
+      let types = Arc::new(client_types);
+      for (name, method) in bindings {
+        staged.bind_client(&name, id, Typing::new(&method, Arc::clone(&types)));
+      }
+    }
     methods.extend(staged);
     Ok(())
   }
