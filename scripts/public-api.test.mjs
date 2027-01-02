@@ -672,6 +672,15 @@ mod adapter {
 }
 pub mod service {
     pub trait Service { ${required} }
+    mod proxy {
+        mod sealed {
+            pub trait Notify<S> { fn send_notification(&self) -> S; }
+            pub trait Call { fn send_call(&self); }
+        }
+        pub trait NotifyTarget: sealed::Notify<Self::Sent> + Sync { type Sent; }
+        pub trait CallTarget: NotifyTarget + sealed::Call {}
+    }
+    pub use proxy::{CallTarget, NotifyTarget};
 }
 #[doc(hidden)]
 pub mod __private {
@@ -724,6 +733,43 @@ for (const [problem, change] of [
     const { write, refuse } = serverFixture(t);
     write("src/lib.rs", change);
     refuse(/pavia-server: expected sealed trait websocket::Accept/, update);
+  });
+}
+
+test("keeps the public proxy targets and their private bounds", (t) => {
+  const { pass, listing } = serverFixture(t);
+  pass(update);
+  pass();
+  const api = readFileSync(listing, "utf8");
+  assert.match(api, /pub trait pavia_server::service::NotifyTarget/);
+  assert.match(api, /pub trait pavia_server::service::CallTarget/);
+  assert.doesNotMatch(api, /send_notification|send_call/);
+});
+
+for (const [name, problem, change] of [
+  ["NotifyTarget", "missing bound", serverSource.replace("sealed::Notify<Self::Sent> + ", "")
+    .replace("pub trait Notify<S> { fn send_notification(&self) -> S; }", "")],
+  ["CallTarget", "missing bound", serverSource.replace(" + sealed::Call", "")
+    .replace("pub trait Call { fn send_call(&self); }", "")],
+  ["NotifyTarget", "wrong result", serverSource.replace("Notify<Self::Sent>", "Notify<()>")],
+  ["CallTarget", "wrong bound", serverSource.replace("trait Call ", "trait Other ").replace("sealed::Call", "sealed::Other")],
+  ["CallTarget", "empty marker", serverSource.replace("fn send_call(&self);", "")],
+  ["CallTarget", "default method body", serverSource.replace("fn send_call(&self);", "fn send_call(&self) {}")],
+  ["CallTarget", "generic seal argument", serverSource.replace("trait Call {", "trait Call<T> {")
+    .replace("sealed::Call {}", "sealed::Call<()> {}")],
+  ["NotifyTarget", "another trait's Sent", serverSource.replace("mod proxy {",
+    "pub trait Other { type Sent; } mod proxy { use super::Other;")
+    .replace("sealed::Notify<Self::Sent>", "Other + sealed::Notify<<Self as Other>::Sent>")],
+  ["NotifyTarget", "wrong module", serverSource.replace("mod proxy {", "mod other {").replace("use proxy::", "use other::")],
+  ["NotifyTarget", "exposed seal", serverSource.replace("mod proxy {", "mod proxy { pub use sealed::Notify;")
+    .replace("proxy::{CallTarget", "proxy::{Notify, CallTarget")],
+  ["CallTarget", "exposed seal", serverSource.replace("mod proxy {", "mod proxy { pub use sealed::Call;")
+    .replace("proxy::{CallTarget", "proxy::{Call as Marker, CallTarget")],
+]) {
+  test("rejects proxy target " + name + " with " + problem, (t) => {
+    const { write, refuse } = serverFixture(t);
+    write("src/lib.rs", change);
+    refuse(new RegExp("pavia-server: expected sealed trait service::" + name), update);
   });
 }
 
@@ -808,7 +854,8 @@ for (const [problem, change, reason] of [
   ["renamed export", serverSource.replace("service::Service;", "service::Service as Other;"), serviceRule],
   ["different trait", serverSource.replace("mod adapter {", "mod adapter { pub trait Service {}")
     .replace("service::Service;", "adapter::Service;"), serviceRule],
-  ["hidden-only trait", serverSource.replace("pub mod service", "mod service"), serviceRule],
+  ["hidden-only trait", serverSource.replace("pub mod service", "mod service") +
+    "pub use service::{CallTarget, NotifyTarget};", serviceRule],
   ["unrelated hidden item", serverSource + "#[doc(hidden)] pub fn other() {}", /forbidden hidden item other/],
   ["exposed seal", serverSource.replace("mod sealed", "pub mod sealed")
     .replace("mod adapter", "pub mod adapter"), /expected sealed trait Settle/],

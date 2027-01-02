@@ -6,6 +6,7 @@
   "cases": [
     {
       "id": "handler-stream-two-stops",
+      "levels": ["Streaming", "Server calls"],
       "spec": [
         "8.8",
         "6.3"

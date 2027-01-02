@@ -1,5 +1,6 @@
 #[path = "../../tests/support/conversion.rs"]
 mod conversion;
+pub(super) mod proxy;
 
 use std::hint::black_box;
 use std::sync::atomic::AtomicBool;

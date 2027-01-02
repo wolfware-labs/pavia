@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "failures": [
+    {
+      "id": "scripts/abuse.json#ping-flood",
+      "step": 4,
+      "verb": "expect_close",
+      "cause": "still open after 1000 ms",
+      "issue": 43
+    }
+  ]
+}

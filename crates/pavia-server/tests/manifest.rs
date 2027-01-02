@@ -244,6 +244,94 @@ fn writes_the_same_bytes_whatever_the_registration_order() {
 }
 
 #[test]
+fn service_method_order_does_not_change_the_manifest() {
+  #[service(rename = "order")]
+  trait Forward {
+    async fn system_notice(&self);
+    async fn r#type(&self);
+  }
+
+  #[service(rename = "order")]
+  trait Reverse {
+    async fn r#type(&self);
+    async fn system_notice(&self);
+  }
+
+  impl Forward for Example {
+    async fn system_notice(&self) {}
+    async fn r#type(&self) {}
+  }
+
+  impl Reverse for Example {
+    async fn system_notice(&self) {}
+    async fn r#type(&self) {}
+  }
+
+  let mut forward = Services::new();
+  let mut reverse = Services::new();
+  forward.add(ForwardService::new(Example)).unwrap();
+  reverse.add(ReverseService::new(Example)).unwrap();
+
+  let text = manifest::render(NAME, &forward).unwrap();
+  assert_eq!(text, manifest::render(NAME, &reverse).unwrap());
+  let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+  let service = &parsed["services"][0];
+  assert_eq!(service["name"], "order");
+  assert_eq!(
+    service["server_methods"],
+    json!([
+      {"name":"system_notice", "kind":"call", "shape":"unary"},
+      {"name":"type", "kind":"call", "shape":"unary"}
+    ])
+  );
+  assert_eq!(
+    manifest::fingerprint(NAME, &forward).unwrap().bytes(),
+    manifest::fingerprint(NAME, &reverse).unwrap().bytes()
+  );
+}
+
+#[test]
+fn unrenamed_services_use_the_rust_trait_names() {
+  #[service]
+  trait SystemLog {
+    async fn record(&self);
+  }
+
+  #[service]
+  trait r#Type {
+    async fn describe(&self);
+  }
+
+  #[client]
+  trait UserEvents {
+    fn changed();
+  }
+
+  impl SystemLog for Example {
+    async fn record(&self) {}
+  }
+
+  impl r#Type for Example {
+    async fn describe(&self) {}
+  }
+
+  let mut services = Services::new();
+  services.add(UserEventsClient).unwrap();
+  services.add(TypeService::new(Example)).unwrap();
+  services.add(SystemLogService::new(Example)).unwrap();
+
+  let text = manifest::render(NAME, &services).unwrap();
+  let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+  let names: Vec<_> = parsed["services"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|service| service["name"].as_str().unwrap())
+    .collect();
+  assert_eq!(names, ["SystemLog", "Type", "UserEvents"]);
+}
+
+#[test]
 fn matches_the_services_and_types_of_the_spec_example() {
   let exported: serde_json::Value = serde_json::from_str(&fs::read_to_string(committed()).unwrap()).unwrap();
   let expected = json!({

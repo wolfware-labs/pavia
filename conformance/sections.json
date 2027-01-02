@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "levels": [
+    {
+      "level": "Core",
+      "sections": [
+        {
+          "section": "7.1",
+          "issue": 27
+        },
+        {
+          "section": "7.2",
+          "issue": 31
+        },
+        {
+          "section": "7.3",
+          "issue": 28
+        },
+        {
+          "section": "7.4",
+          "issue": 33
+        },
+        {
+          "section": "7.5",
+          "issue": 30
+        },
+        {
+          "section": "7.6",
+          "issue": 114
+        },
+        {
+          "section": "7.7",
+          "issue": 36
+        },
+        {
+          "section": "7.10",
+          "issue": 29
+        }
+      ]
+    },
+    {
+      "level": "Streaming",
+      "sections": []
+    },
+    {
+      "level": "Server calls",
+      "sections": [
+        {
+          "section": "8.8",
+          "issue": 57
+        }
+      ]
+    },
+    {
+      "level": "Auth lifecycle",
+      "sections": [
+        {
+          "section": "7.5",
+          "issue": 163
+        },
+        {
+          "section": "7.9",
+          "issue": 163
+        }
+      ]
+    },
+    {
+      "level": "Lanes",
+      "sections": [
+        {
+          "section": "9.2",
+          "issue": 145
+        }
+      ]
+    },
+    {
+      "level": "Datagrams",
+      "sections": [
+        {
+          "section": "11",
+          "issue": 148
+        }
+      ]
+    },
+    {
+      "level": "Resumption",
+      "sections": [
+        {
+          "section": "7.8",
+          "issue": 161
+        }
+      ]
+    },
+    {
+      "level": "Channels",
+      "sections": [
+        {
+          "section": "7.9",
+          "issue": 172
+        },
+        {
+          "section": "10.1",
+          "issue": 171
+        },
+        {
+          "section": "10.2",
+          "issue": 172
+        },
+        {
+          "section": "10.3",
+          "issue": 173
+        },
+        {
+          "section": "10.4",
+          "issue": 174
+        }
+      ]
+    },
+    {
+      "level": "History",
+      "sections": [
+        {
+          "section": "10.5",
+          "issue": 175
+        }
+      ]
+    },
+    {
+      "level": "Presence",
+      "sections": [
+        {
+          "section": "10.6",
+          "issue": 185
+        }
+      ]
+    }
+  ]
+}

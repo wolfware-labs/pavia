@@ -16,7 +16,7 @@ fn expand(side: Side, input: TokenStream) -> syn::File {
   syn::parse2(expand_trait(quote!(crate = "relay"), input, side).unwrap()).unwrap()
 }
 
-fn batch(file: &syn::File, companion: &str, variant: &str) -> Vec<Block> {
+fn batch(file: &syn::File, companion: &str, side: Side) -> Vec<Block> {
   let implementation = file
     .items
     .iter()
@@ -39,7 +39,17 @@ fn batch(file: &syn::File, companion: &str, variant: &str) -> Vec<Block> {
   let Expr::Path(path) = &*call.func else {
     panic!("expected a batch constructor")
   };
-  assert!(ends_with(&path.path, "Batch", variant));
+  match side {
+    Server => assert!(ends_with(&path.path, "Batch", "Server")),
+    Client => {
+      assert!(ends_with(&path.path, "__private", "register_typed_client"));
+      let syn::PathArguments::AngleBracketed(args) = &path.path.segments.last().unwrap().arguments else {
+        panic!("expected the client declaration type")
+      };
+      assert_eq!(args.args.len(), 1);
+      assert!(matches!(&args.args[0], syn::GenericArgument::Type(Type::Path(ty)) if ty.path.is_ident("Self")));
+    }
+  }
   assert_eq!(call.args.len(), 1);
   let Expr::Macro(entries) = &call.args[0] else {
     panic!("expected a vector of entries")
@@ -138,7 +148,7 @@ fn server_keeps_the_trait_and_derives_the_argument_contract_without_shadowing() 
   assert!(matches!(&companion.fields, Fields::Unnamed(fields) if fields.unnamed.len() == 1));
   assert_ne!(companion.generics.type_params().next().unwrap().ident, "__PaviaService");
 
-  let entries = batch(&file, "StoreService", "Server");
+  let entries = batch(&file, "StoreService", Server);
   let [entry] = entries.as_slice() else {
     panic!("expected one method")
   };
@@ -165,9 +175,8 @@ fn server_keeps_the_trait_and_derives_the_argument_contract_without_shadowing() 
   }
 }
 
-#[test]
-fn client_registers_declarations_with_value_checks_and_no_handler() {
-  let file = expand(
+fn alerts() -> syn::File {
+  expand(
     Client,
     quote! {
       #[pavia(docs)]
@@ -176,19 +185,53 @@ fn client_registers_declarations_with_value_checks_and_no_handler() {
         fn latest(id: u64) -> Result<String, Detail>;
         #[pavia(notify)]
         fn reset();
+        fn upload(#[pavia(accepts)] stream: Accepts<u8>) -> u64;
       }
     },
-  );
+  )
+}
+
+#[test]
+fn alerts_proxy_includes_calls_and_notifications_but_skips_streams() {
+  let file = alerts();
+  let mut methods = Vec::new();
+  for item in &file.items {
+    let Item::Impl(item) = item else { continue };
+    let Type::Path(target) = &*item.self_ty else { continue };
+    if last(&target.path) != "AlertsProxy" {
+      continue;
+    }
+    for member in &item.items {
+      if let ImplItem::Fn(method) = member {
+        methods.push(method.sig.ident.to_string());
+      }
+    }
+  }
+  methods.sort_unstable();
+  assert_eq!(methods, ["latest", "reset"]);
+}
+
+#[test]
+fn client_registers_declarations_with_value_checks_and_no_handler() {
+  let file = alerts();
   let Item::Struct(companion) = &file.items[0] else {
     panic!("expected a client declaration")
   };
   assert_eq!(companion.ident, "AlertsClient");
   assert!(matches!(companion.fields, Fields::Unit));
-  let entries = batch(&file, "AlertsClient", "Client");
-  let [call, notify] = entries.as_slice() else {
-    panic!("expected a call and a notification")
+  let entries = batch(&file, "AlertsClient", Client);
+  let [call, notify, upload] = entries.as_slice() else {
+    panic!("expected a call, a notification and a stream")
   };
-  let Stmt::Item(Item::Fn(check)) = &call.stmts[0] else {
+  for entry in [call, notify] {
+    assert!(
+      !entry
+        .stmts
+        .iter()
+        .any(|stmt| matches!(stmt, Stmt::Item(Item::Fn(f)) if f.sig.ident == "__pavia_value"))
+    );
+  }
+  let Stmt::Item(Item::Fn(check)) = &upload.stmts[0] else {
     panic!("expected a value check")
   };
   assert_eq!(check.sig.ident, "__pavia_value");
@@ -197,6 +240,7 @@ fn client_registers_declarations_with_value_checks_and_no_handler() {
   assert_eq!(param.bounds.len(), 1);
   let bound = param.bounds.first().unwrap();
   assert_eq!(quote!(#bound).to_string(), "relay :: contract :: ContractValue");
+  assert!(Entry::read(upload).method("accepts").is_some());
   let call = Entry::read(call);
   assert!(matches!(&call.call("MethodEntry", "call").args[0], Expr::Tuple(tuple) if tuple.elems.is_empty()));
   assert!(call.method("returns").is_some());
@@ -225,7 +269,7 @@ fn stream_injections_select_the_handler_and_return_shape() {
       }
     },
   );
-  let entries = batch(&file, "TransferService", "Server");
+  let entries = batch(&file, "TransferService", Server);
   let cases = [
     ("with_context", None, false, false),
     ("client_stream", Some("ClientStream"), true, false),

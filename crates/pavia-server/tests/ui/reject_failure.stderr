@@ -1,15 +1,25 @@
-error[E0277]: expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`
+error[E0277]: expected `pavia_server::methods::HandlerError`, `HandlerError<D>` or `D` where `D: pavia_server::service::ServiceError`
  --> tests/ui/reject_failure.rs:6:40
   |
 6 |     async fn read(&self) -> Result<(), HandlerError<String>>;
-  |                                        ^^^^^^^^^^^^ use a handler error here
+  |                                        ^^^^^^^^^^^^^^^^^^^^ use a handler error here
   |
   = help: the trait `pavia_server::__private::Failure` is not implemented for `HandlerError<std::string::String>`
+note: required by a bound in `pavia_server::__private::declare_error`
+ --> src/service.rs
+  |
+  |   pub fn declare_error<E: Failure, H>(build: impl FnOnce(fn(E) -> HandlerError<Value>) -> MethodEntry<H>) -> MethodEntry<H> {
+  |                           ^^^^^^^ required by this bound in `declare_error`
 
-error[E0277]: expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`
+error[E0277]: expected `pavia_server::methods::HandlerError`, `HandlerError<D>` or `D` where `D: pavia_server::service::ServiceError`
  --> tests/ui/reject_failure.rs:7:41
   |
 7 |     async fn plain(&self) -> Result<u8, String>;
   |                                         ^^^^^^ use a handler error here
   |
   = help: the trait `pavia_server::__private::Failure` is not implemented for `std::string::String`
+note: required by a bound in `pavia_server::__private::declare_error`
+ --> src/service.rs
+  |
+  |   pub fn declare_error<E: Failure, H>(build: impl FnOnce(fn(E) -> HandlerError<Value>) -> MethodEntry<H>) -> MethodEntry<H> {
+  |                           ^^^^^^^ required by this bound in `declare_error`

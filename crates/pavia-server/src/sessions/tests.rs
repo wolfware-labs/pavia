@@ -249,6 +249,83 @@ const CALL_GRACE: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(1);
 
 #[tokio::test(start_paused = true)]
+async fn proxy_respects_queue_pressure_and_unsent_refusals() {
+  use crate::auth::Principal;
+  use crate::methods::{EndpointContext, HandlerContext};
+  use crate::service::Services;
+  use crate::websocket::Config;
+  use pavia_proto::data::DataLimits;
+  use pavia_proto::session::ValidConfig;
+
+  #[crate::service::client(crate = "crate")]
+  trait Peer {
+    fn confirm() -> Result<bool, u64>;
+    #[pavia(notify)]
+    fn notice();
+  }
+
+  let mut services = Services::new();
+  services.add(PeerClient).unwrap();
+  let config = Config::new("/rt", &ValidConfig::default());
+  let endpoint = EndpointContext::new(Registry::new(), &services, &config);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let context = |handle| {
+      HandlerContext::new(
+        handle,
+        codec,
+        DataLimits::default(),
+        endpoint.clone(),
+        None,
+        Arc::new(Principal::anonymous()),
+      )
+    };
+    let (handle, mut inbox) = full_queue(CALL_GRACE);
+    let ctx = context(handle);
+    let proxy = PeerClient::to(ctx.calling_session());
+    assert!(!proxy.notice().await.unwrap());
+    assert_eq!(inbox.commands.len(), QUEUE);
+    assert!(inbox.overflowed.notified().now_or_never().is_some());
+
+    let options = CallOptions::default();
+    let mut pending = Box::pin(proxy.confirm(options));
+    assert!((&mut pending).now_or_never().is_none());
+    inbox.refuse_queued_calls();
+    let error = pending.await.unwrap_err();
+    assert_eq!((error.code(), error.nx()), (StatusCode::NotFound, true));
+
+    let (handle, inbox) = full_call_queue(CALL_GRACE);
+    let ctx = context(handle);
+    let error = PeerClient::to(ctx.calling_session())
+      .confirm(options.with_deadline(TICK))
+      .await
+      .unwrap_err();
+    assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, true));
+    assert_eq!(inbox.calls.len(), QUEUE);
+
+    let (handle, mut inbox) = session_channel();
+    let ctx = context(handle);
+    let proxy = PeerClient::to(ctx.calling_session());
+    let mut pending = Box::pin(proxy.confirm(options));
+    assert!((&mut pending).now_or_never().is_none());
+    let calling = inbox.calls.try_recv().unwrap();
+    calling
+      .reply
+      .send(Err(super::CallError::new(
+        StatusCode::Unavailable,
+        "session detached",
+        true,
+        None,
+      )))
+      .unwrap();
+    let error = pending.await.unwrap_err();
+    assert_eq!(
+      (error.code(), error.nx(), error.detail()),
+      (StatusCode::Unavailable, true, None)
+    );
+  }
+}
+
+#[tokio::test(start_paused = true)]
 async fn queues_a_call_when_the_command_queue_is_full() {
   let (handle, inbox) = full_queue(CALL_GRACE);
   let method = confirm();
