@@ -57,11 +57,23 @@ use syn::{DeriveInput, parse_macro_input};
 /// Keep application validation in the handler. A custom `ContractValue::read` failure
 /// other than a depth or allocation limit is a server fault and produces INTERNAL.
 ///
-/// Use `#[pavia(rename = "name")]` to rename a method, `#[pavia(idempotent)]` for a
-/// retryable call or `#[pavia(notify)]` for a notification without a return type or streams.
-/// Use `rename = "wire_name"` or `crate = "facade"` on the attribute. Method documentation
-/// is private by default. `#[pavia(docs)]` on a method publishes its literal docs in the
-/// served manifest. On a trait it publishes all methods' docs, excluding the trait text.
+/// By default, `#[service]` and `#[client]` use the Rust trait name for the service and
+/// each Rust method name for its manifest entry. They keep case and underscores and
+/// strip the `r#` prefix from raw identifiers. Every service, method and parameter name,
+/// default or renamed, must match `[A-Za-z_][A-Za-z0-9_]*` and be at most 255 bytes, so
+/// rename any Rust identifier outside those limits. Parameters have no rename attribute,
+/// so rename the Rust parameter to change its wire name (the identifier without `r#`).
+/// Use `#[service(rename = "chat")]` or `#[client(rename = "chat")]` to set the service
+/// name. A method named `system_notice` keeps that name unless you override it, for
+/// example with `#[pavia(rename = "systemNotice")]`.
+///
+/// Use `#[pavia(idempotent)]` for a retryable call or `#[pavia(notify)]` for a
+/// notification without a return type or streams. Use `crate = "facade"` on the
+/// attribute to override the crate path.
+///
+/// Method documentation is private by default. `#[pavia(docs)]` on a method publishes
+/// its literal docs in the served manifest. On a trait it publishes all methods' docs,
+/// excluding the trait text.
 #[proc_macro_attribute]
 pub fn service(args: TokenStream, input: TokenStream) -> TokenStream {
   service::expand_trait(args.into(), input.into(), service::Side::Server)
@@ -74,8 +86,8 @@ pub fn service(args: TokenStream, input: TokenStream) -> TokenStream {
 /// For `trait Callback`, add `CallbackClient` to the endpoint's services. Methods are
 /// synchronous declarations with no receiver or context. A client consumes `Accepts<T>`
 /// and sends `Yields<T>`. Declare an error detail directly as `Result<T, D>`, where
-/// `D` implements `ContractValue`. Names, crate paths and public method documentation
-/// follow the same rules as [`macro@service`].
+/// `D` implements `ContractValue`. See [`macro@service`] for default manifest names,
+/// rename attributes, crate paths and public method documentation.
 #[proc_macro_attribute]
 pub fn client(args: TokenStream, input: TokenStream) -> TokenStream {
   service::expand_trait(args.into(), input.into(), service::Side::Client)
