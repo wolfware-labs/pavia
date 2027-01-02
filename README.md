@@ -99,8 +99,8 @@ Implementations
   - [x] [`#[service]` and `#[client]` declare services and client methods on Rust traits, with `pavia-server` as the only Pavia dependency](crates/pavia-server/README.md#example)
   - [x] Typed arguments, results, stream items and error details, converted from Rust values with `#[derive(Contract)]`
   - [x] One call in a test checks the committed manifest against the services, and rewrites it when `PAVIA_UPDATE_MANIFEST=1` is set
-  - [ ] Mapping application error types to status codes with `?`
-  - [ ] Typed client proxies for the current session
+  - [x] Mapping application error types to status codes with `?`
+  - [x] Typed client proxies for the current session
   - [ ] `pavia new server` and `pavia new client` project templates
 - [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit ([M4](https://github.com/wolfware-labs/pavia/milestone/5))
   - [x] `pavia codegen ts` and the `@pavia/client` runtime for unary calls, server-stream, client-stream and bidirectional calls, notifications and server-initiated calls
