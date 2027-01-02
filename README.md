@@ -113,6 +113,7 @@ Implementations
 - [ ] Metrics, tracing and OpenTelemetry
 - [ ] Public conformance suite for third-party implementations ([M19](https://github.com/wolfware-labs/pavia/milestone/19))
   - [x] Test vectors and scripts under `vectors/`, checked by the Rust and TypeScript test suites
+  - [x] [Recorded WebSocket cases for the Rust server and TypeScript client](#conformance)
   - [ ] Packaging them for third parties and a published compatibility matrix
 
 ## Non-goals
@@ -132,7 +133,28 @@ Implementations
 
 ## Conformance
 
-The specification defines conformance levels by feature (Core, Streaming, Server calls, Auth lifecycle, Lanes, Datagrams, Resumption, Channels, History, Presence) and a public suite of test vectors and scripts (spec section 17). Bindings (WebSocket, WebTransport) and codecs (`cbor`, `json`) are separate axes: an implementation states which levels it supports on which bindings and codecs, and the rest is negotiated per session through capabilities. The conformance matrix in the roadmap tracks which levels pass on which binding, codec and client.
+The matrix reports recorded cases for each implementation, level, binding and codec. The [specification](spec/pavia-protocol.md#171-conformance-levels) defines levels by feature. Bindings and codecs are separate axes.
+
+**Pass** means that at least one applicable [script](vectors/README.md#scripts-scripts) ran and every applicable case passed. Streaming and Server calls also require Core on the same binding and codec. The TypeScript client needs matching browser cases in Chromium, Firefox and WebKit. A cell without Pass makes no claim. The reason links to the issue for a failed case or names the missing evidence.
+
+**Uncovered** lists the numbered sections in the level's definition that none of its scripts cite. A citation alone does not prove coverage of a whole section. Read Core's gaps alongside both higher levels. Some requirements have no explicit section number in the table, including framing, unary calls and notifications in Core, and stream shapes 1-3, cancellation, deadlines and WebSocket credit in Streaming.
+
+**Updating the report.** Run `bash scripts/check-conformance.sh` with a new absolute output directory after installing the TypeScript workspace and [browser dependencies](clients/typescript/packages/e2e/README.md#run-it). Build and test from the repository root. Review `run.json`, then compare the proposed `claims.json` and `matrix.md` with the committed file and the Recorded cases subsection. Update them together and rerun in a fresh directory. CI compares both directions and never updates either file.
+
+- [Claims](conformance/claims.json) use `version` 1 followed by `cells`. Each passing cell has four keys in order. Sort by `implementation` (`rust-server`, `typescript-client`), `level` (spec order), `binding` (`ws`) and `codec` (`cbor`, `json`). Include each tuple once.
+- [Known server failures](conformance/known-failures.json) use `version` 1 followed by `failures`. Sort by unique full script `id` in ASCII order. Follow it with `step` (one-based), `verb`, `cause` (the exact runner message) and `issue` (the owning issue number). Check each difference against the case and issue before review. A listed failure still blocks Pass. A new or changed failure or an unexpected pass fails the check. After a fix, remove the reviewed entry and rerun before updating claims. Use an empty array when none remain.
+- Write both files as UTF-8 JSON with the keys in the order above, two spaces per indent and one final LF. The [section list](conformance/sections.json) tracks the numbered references and their issues separately.
+
+### Recorded cases
+
+| Implementation | Level | WS/cbor | WS/json |
+|---|---|---|---|
+| Rust server | Core | [#43](https://github.com/wolfware-labs/pavia/issues/43)<br>Uncovered §7.3 [#28](https://github.com/wolfware-labs/pavia/issues/28), §7.5 [#30](https://github.com/wolfware-labs/pavia/issues/30), §7.6 [#114](https://github.com/wolfware-labs/pavia/issues/114), §7.10 [#29](https://github.com/wolfware-labs/pavia/issues/29) | Needs scripts<br>Uncovered §7.1 [#27](https://github.com/wolfware-labs/pavia/issues/27), §7.2 [#31](https://github.com/wolfware-labs/pavia/issues/31), §7.3 [#28](https://github.com/wolfware-labs/pavia/issues/28), §7.4 [#33](https://github.com/wolfware-labs/pavia/issues/33), §7.5 [#30](https://github.com/wolfware-labs/pavia/issues/30), §7.6 [#114](https://github.com/wolfware-labs/pavia/issues/114), §7.7 [#36](https://github.com/wolfware-labs/pavia/issues/36), §7.10 [#29](https://github.com/wolfware-labs/pavia/issues/29) |
+| Rust server | Streaming | Needs Core<br>No direct numbered references | Needs scripts, Core<br>No direct numbered references |
+| Rust server | Server calls | Needs Core<br>All numbered references cited | Needs scripts, Core<br>Uncovered §8.8 [#57](https://github.com/wolfware-labs/pavia/issues/57) |
+| TypeScript client | Core | Pass<br>Uncovered §7.3 [#28](https://github.com/wolfware-labs/pavia/issues/28), §7.5 [#30](https://github.com/wolfware-labs/pavia/issues/30), §7.6 [#114](https://github.com/wolfware-labs/pavia/issues/114), §7.10 [#29](https://github.com/wolfware-labs/pavia/issues/29) | Needs browser cases<br>Uncovered §7.1 [#27](https://github.com/wolfware-labs/pavia/issues/27), §7.2 [#31](https://github.com/wolfware-labs/pavia/issues/31), §7.3 [#28](https://github.com/wolfware-labs/pavia/issues/28), §7.4 [#33](https://github.com/wolfware-labs/pavia/issues/33), §7.5 [#30](https://github.com/wolfware-labs/pavia/issues/30), §7.6 [#114](https://github.com/wolfware-labs/pavia/issues/114), §7.7 [#36](https://github.com/wolfware-labs/pavia/issues/36), §7.10 [#29](https://github.com/wolfware-labs/pavia/issues/29) |
+| TypeScript client | Streaming | Pass<br>No direct numbered references | Needs scripts, browser cases, Core<br>No direct numbered references |
+| TypeScript client | Server calls | Pass<br>All numbered references cited | Needs scripts, browser cases, Core<br>Uncovered §8.8 [#57](https://github.com/wolfware-labs/pavia/issues/57) |
 
 ## Repository layout
 

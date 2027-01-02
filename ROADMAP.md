@@ -357,7 +357,8 @@ None of this changes the wire. The typed path produces the frames and the manife
 - [ ] **C8.7 `pavia new`** (after C7.1, C4.6b, C2.2, C8.2, C8.5 and C8.6): `pavia new server <name>` and `pavia new client <name>` write a greeter server on the axum mount and a Node client that each run right after generation. The generated server starts with safe defaults: manifest publication off, and the Origin allow-list (C2.2) on with only loopback allowed. The templates are the one source of the getting-started code.
 - [x] **C8.8 App state** (moved from M7, old code C7.2; after C8.2 and C7.1): reachable from handlers as the `&self` of the service impl; the axum side mounts the service values the app built, so handlers never depend on axum's `State`.
 - [ ] **C8.9 Public API review** (moved from M7, old code C7.7; after C8.2, C8.3, C8.4, C8.5, C8.8 and C7.3): no axum types in service-facing APIs; everything public documented, except `#[doc(hidden)]` macro support. The review covers the APIs added in M2 to M8, the macros and typed values included.
-- [ ] **C8.10 MVP documentation** (moved from M7, old code C7.9; after C8.7, C8.9 and C7.8): getting started (Rust + TS) from the `pavia new` templates, codegen workflow, binding and codec notes, known limitations.
+- [ ] **C8.10 MVP documentation** (moved from M7, old code C7.9; after C8.7, C8.9, C7.8 and C8.11): getting started (Rust + TS) from the `pavia new` templates, codegen workflow, binding and codec notes, known limitations.
+- [x] **C8.11 Conformance report** ([#516](https://github.com/wolfware-labs/pavia/issues/516)). Each script names the levels it tests. CI checks the [README matrix](README.md#conformance) and each implementation's claims against a fresh run.
 
 ### Tests
 - The typed path produces what the untyped path produces: the typed values of C8.1 round-trip the codec vectors with the same bytes, and a service declared with the macros exports the same manifest as the registry it replaces.
@@ -655,7 +656,7 @@ C18.1 and C18.4 retired: they moved to M8 as C8.2 and C8.3.
 
 Levels describe features (spec §17.1); bindings and codecs are the columns, so there is no WebTransport row. The Multi-node column runs WS / cbor and WT / cbor.
 
-Each cell is run with the TS client (three browser engines) and the Rust client.
+Track this matrix separately for each implementation. Each claim covers one level, binding and codec. The [README](README.md#conformance) reports the Rust server and the TypeScript client on WebSocket. A TypeScript claim also requires passing browser cases in Chromium, Firefox and WebKit. The Rust client will have its own results.
 
 ## Appendix B: Recurring pitfalls
 

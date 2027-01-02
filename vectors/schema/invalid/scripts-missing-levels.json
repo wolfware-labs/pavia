@@ -1,0 +1,16 @@
+{
+  "$schema": "../scripts.schema.json",
+  "group": "broken",
+  "cases": [
+    {
+      "id": "missing-levels",
+      "spec": ["7.1"],
+      "note": "A case must name at least one conformance level.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"]}", "data": null}}
+      ]
+    }
+  ]
+}

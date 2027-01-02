@@ -6,6 +6,7 @@
   "cases": [
     {
       "id": "client-handshake-answers-ping",
+      "levels": ["Core"],
       "spec": ["7.1", "7.2", "7.4"],
       "note": "The client sends HELLO, takes WELCOME, and answers a server PING at once, from its receive path, with a PONG that echoes the 4 data bytes.",
       "binding": "ws",
@@ -20,6 +21,7 @@
     },
     {
       "id": "client-pings-after-hb",
+      "levels": ["Core"],
       "spec": ["7.4"],
       "note": "With hb 100 the client sends PING on its own, three times; idle is 250, so the session lasts that long only because the server's PONGs reset the client's idle timer.",
       "binding": "ws",
@@ -38,6 +40,7 @@
     },
     {
       "id": "client-idle-timeout",
+      "levels": ["Core"],
       "spec": ["7.4", "15.1"],
       "note": "The server goes quiet after WELCOME with idle 300; hb is above idle, so no PING is due first, and the client closes with IDLE_TIMEOUT.",
       "binding": "ws",
@@ -51,6 +54,7 @@
     },
     {
       "id": "client-closes",
+      "levels": ["Core"],
       "spec": ["7.7", "15.1"],
       "note": "The client closes with NORMAL and a reason: CLOSE with code and msg, then the WebSocket close 4000.",
       "binding": "ws",
@@ -64,6 +68,7 @@
     },
     {
       "id": "client-answers-server-close",
+      "levels": ["Core"],
       "spec": ["7.7", "15.1"],
       "note": "The server sends CLOSE with GOING_AWAY; the client closes the WebSocket with 4007.",
       "binding": "ws",
@@ -77,6 +82,7 @@
     },
     {
       "id": "client-unknown-close-code-is-internal",
+      "levels": ["Core"],
       "spec": ["7.7", "15"],
       "note": "A CLOSE code the client does not know (99) is treated as INTERNAL: the client closes the WebSocket with 4008.",
       "binding": "ws",
@@ -90,6 +96,7 @@
     },
     {
       "id": "client-contract-mismatch-stays-open",
+      "levels": ["Core"],
       "spec": ["7.1", "7.2", "12.5"],
       "note": "The server's WELCOME carries a fingerprint other than the client's; under the server's warn policy the session stays open and still answers PING. The TypeScript suite also checks one contractMismatch event and one warning.",
       "binding": "ws",
@@ -104,6 +111,7 @@
     },
     {
       "id": "client-call-unary-result",
+      "levels": ["Core"],
       "spec": ["8.2", "8.4", "6.3"],
       "note": "The client calls chat/send with two arguments: CALL on stream 2 with the method, shape 0 and the argument array; the RESULT completes the call with its value.",
       "binding": "ws",
@@ -118,6 +126,7 @@
     },
     {
       "id": "client-call-abort",
+      "levels": ["Streaming"],
       "spec": ["8.5", "6.3", "6.5"],
       "note": "The client aborts a pending call: it sends CANCEL and ignores the stream until the server's terminal ERROR CANCELLED. With max_calls 1, the next call can only go out once that ERROR freed the stream, on stream 4.",
       "binding": "ws",
@@ -134,6 +143,7 @@
     },
     {
       "id": "client-call-deadline",
+      "levels": ["Streaming"],
       "spec": ["8.6", "8.5"],
       "note": "A call with a 100 ms deadline that the server never answers: the client sends the deadline in CALL, stays quiet until it passes, then sends CANCEL on its own and completes the call with DEADLINE_EXCEEDED.",
       "binding": "ws",
@@ -149,6 +159,7 @@
     },
     {
       "id": "client-call-error-detail",
+      "levels": ["Core"],
       "spec": ["8.4"],
       "note": "An ERROR with code 7, a message, nx and a typed detail completes the call with an error that carries all four.",
       "binding": "ws",
@@ -163,6 +174,7 @@
     },
     {
       "id": "client-call-undecodable-result",
+      "levels": ["Core"],
       "spec": ["8.10"],
       "note": "A RESULT whose data section does not decode completes that call locally with INTERNAL; the session goes on, and the next call, on stream 4, completes normally.",
       "binding": "ws",
@@ -178,6 +190,7 @@
     },
     {
       "id": "client-call-unknown-status",
+      "levels": ["Core"],
       "spec": ["8.4", "15"],
       "note": "An ERROR with status code 99, which the client does not know, completes the call with UNKNOWN (2).",
       "binding": "ws",
@@ -192,6 +205,7 @@
     },
     {
       "id": "client-call-json",
+      "levels": ["Core"],
       "spec": ["8.2", "8.4", "12.3"],
       "note": "With the json codec, CALL carries the arguments as compact JSON text and the RESULT's value is read as JSON.",
       "binding": "ws",
@@ -206,6 +220,7 @@
     },
     {
       "id": "client-receive-window",
+      "levels": ["Streaming"],
       "spec": ["6.4", "8.3"],
       "note": "The client offers window 64 KiB and max_frame 128 KiB, so each stream toward it starts with max(window, max_frame - 1) = 131071 bytes of credit. Its loop takes the 1-byte first ITEM and grants it back; the second ITEM carries 100 KiB of data, more than window, and is accepted, leaving 28671 bytes; the third carries 28672, one byte past what is left, and the client closes with PROTOCOL_ERROR.",
       "binding": "ws",
@@ -223,6 +238,7 @@
     },
     {
       "id": "client-server-stream-break",
+      "levels": ["Streaming"],
       "spec": ["8.2", "8.3", "8.5", "6.4"],
       "note": "The client calls a server-stream method, takes the first ITEM and grants its 1 data byte back with CREDIT, then leaves its loop with break: it sends CANCEL, ignores the next ITEM, and frees the stream at the server's terminal ERROR CANCELLED.",
       "binding": "ws",
@@ -241,6 +257,7 @@
     },
     {
       "id": "client-stream-result",
+      "levels": ["Streaming"],
       "spec": ["8.2", "8.3", "8.4", "6.4"],
       "note": "The client calls a client-stream method with an iterable of 10 items: it sends CALL with shape 2, then each ITEM in order and END, and the RESULT 10 settles the call.",
       "binding": "ws",
@@ -266,6 +283,7 @@
     },
     {
       "id": "client-stream-early-error",
+      "levels": ["Streaming"],
       "spec": ["6.3", "8.3", "8.4"],
       "note": "The client sends two ITEMs of a client stream, and the server answers ERROR before END: the client stops pulling its iterable and calls its return(), and sends no END and no CANCEL after the ERROR.",
       "binding": "ws",
@@ -282,6 +300,7 @@
     },
     {
       "id": "client-stream-hundred",
+      "levels": ["Streaming"],
       "spec": ["8.3", "6.4"],
       "note": "The client sends CALL with shape 2, 100 ITEMs of 1 and END, and the RESULT 100 settles the call. The server method peer/upload counts its items.",
       "binding": "ws",
@@ -298,6 +317,7 @@
     },
     {
       "id": "client-stream-empty",
+      "levels": ["Streaming"],
       "spec": ["8.3"],
       "note": "The client calls a client-stream method with an empty iterable: it sends CALL with shape 2 and END, no ITEM, and the RESULT 0 settles the call. The server method peer/upload counts its items.",
       "binding": "ws",
@@ -313,6 +333,7 @@
     },
     {
       "id": "client-stream-fails-at-fifth",
+      "levels": ["Streaming"],
       "spec": ["6.3", "8.3", "8.4"],
       "note": "The client sends 10 ITEMs and END to peer/upload_at_most with the argument 4, whose server method counts its items and fails OUT_OF_RANGE on the fifth. The ERROR ends that call, and a second call on stream 4 to peer/upload counts no item and gets RESULT 0.",
       "binding": "ws",
@@ -332,6 +353,7 @@
     },
     {
       "id": "client-stream-frees-its-slot",
+      "levels": ["Streaming"],
       "spec": ["6.3", "8.3", "8.4"],
       "note": "WELCOME sets max_calls to 1. The client sends 6 ITEMs and no END to peer/upload_at_most with the argument 4, whose server method fails OUT_OF_RANGE on the fifth. The ERROR frees the only call slot, so a call on stream 4 to peer/upload, whose server method counts its items, is served: END, RESULT 0.",
       "binding": "ws",
@@ -350,6 +372,7 @@
     },
     {
       "id": "client-bidi-echo",
+      "levels": ["Streaming"],
       "spec": ["6.3", "8.3", "6.4"],
       "note": "The client calls a bidirectional-stream method with an iterable of 2 items and reads the server's items in a loop: it sends both ITEMs and END at once, the server echoes each ITEM, and the loop takes each echo and grants it with CREDIT. The callee's END closes the call.",
       "binding": "ws",
@@ -371,6 +394,7 @@
     },
     {
       "id": "client-bidi-credit-after-end",
+      "levels": ["Streaming"],
       "spec": ["6.3", "6.4", "8.3"],
       "note": "WELCOME sets window and max_frame to the 64 KiB floor, so the call starts with 65536 bytes of credit toward the server. Each ITEM carries 40003 data bytes. The server takes the first, grants CREDIT 40003 and sends END, closing only its response half. The client holds the second ITEM for lack of credit (65536 less 40003 leaves 25533) until that CREDIT arrives, then sends it. The server has already sent END, so it discards the ITEM and grants its credit back (section 6.3), and the client sends END.",
       "binding": "ws",
@@ -390,6 +414,7 @@
     },
     {
       "id": "client-stream-waits-for-credit",
+      "levels": ["Streaming"],
       "spec": ["6.4", "8.3"],
       "note": "WELCOME sets window and max_frame to the 64 KiB floor, so a client stream starts with 65536 bytes of credit. The first ITEM carries 40003 data bytes, leaving 25533, and the second carries 30003: the client holds it until the server's CREDIT of 40003 arrives, then sends it and END.",
       "binding": "ws",
@@ -409,6 +434,7 @@
     },
     {
       "id": "client-server-call-result",
+      "levels": ["Server calls"],
       "spec": ["8.8", "8.2", "8.4"],
       "note": "The server calls the client method chat/confirm on stream 1; the registered handler returns true and the client answers RESULT true on stream 1.",
       "binding": "ws",
@@ -424,6 +450,7 @@
     },
     {
       "id": "client-server-call-unimplemented",
+      "levels": ["Server calls"],
       "spec": ["8.8", "8.2", "8.4"],
       "note": "A server CALL to a client method with no handler is answered ERROR UNIMPLEMENTED with nx, and the session goes on.",
       "binding": "ws",
@@ -440,6 +467,7 @@
     },
     {
       "id": "client-server-call-inherited-names",
+      "levels": ["Server calls"],
       "spec": ["8.1", "8.2", "8.8"],
       "note": "Names that a plain object would inherit find no handler: CALLs to chat/constructor, chat/__proto__ and chat/toString are each answered ERROR UNIMPLEMENTED with nx.",
       "binding": "ws",
@@ -458,6 +486,7 @@
     },
     {
       "id": "client-server-call-max-calls",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.5", "8.8", "8.2"],
       "note": "HELLO advertises max_calls 1. While the first server call runs, a second one on stream 3 is answered ERROR RESOURCE_EXHAUSTED with nx; the first still answers CANCELLED after the server cancels it.",
       "binding": "ws",
@@ -475,6 +504,7 @@
     },
     {
       "id": "client-server-call-cancel",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["8.5", "8.8"],
       "note": "The server cancels a running server call: the handler's signal fires and the client answers ERROR CANCELLED, without nx, once the handler has settled.",
       "binding": "ws",
@@ -492,6 +522,7 @@
     },
     {
       "id": "client-server-call-deadline",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["8.6", "8.8"],
       "note": "A server CALL with deadline 100: the client starts its timer on receipt, aborts the handler when it passes and answers ERROR DEADLINE_EXCEEDED.",
       "binding": "ws",
@@ -506,6 +537,7 @@
     },
     {
       "id": "client-server-call-internal",
+      "levels": ["Server calls"],
       "spec": ["8.4", "8.8"],
       "note": "A handler that throws an unexpected exception is answered ERROR INTERNAL with the generic message, never the exception's text.",
       "binding": "ws",
@@ -520,6 +552,7 @@
     },
     {
       "id": "client-server-call-internal-disclosed",
+      "levels": ["Server calls"],
       "spec": ["8.4", "8.8"],
       "note": "With internal errors disclosed for development, the same exception's text is the INTERNAL message.",
       "binding": "ws",
@@ -535,6 +568,7 @@
     },
     {
       "id": "client-server-call-notification-method",
+      "levels": ["Server calls"],
       "spec": ["8.2", "8.8"],
       "note": "A server CALL naming a method registered as a notification is answered ERROR INVALID_ARGUMENT with nx.",
       "binding": "ws",
@@ -549,6 +583,7 @@
     },
     {
       "id": "client-server-call-wrong-count",
+      "levels": ["Server calls"],
       "spec": ["8.2", "8.8"],
       "note": "A server CALL whose arguments are of the wrong count is answered ERROR INVALID_ARGUMENT with nx, and the handler never runs.",
       "binding": "ws",
@@ -563,6 +598,7 @@
     },
     {
       "id": "client-server-call-stream-reused",
+      "levels": ["Server calls"],
       "spec": ["6.1", "8.8"],
       "note": "A server CALL on stream 1 after stream 3 was opened reuses an ID at or below the highest one: the client closes with PROTOCOL_ERROR.",
       "binding": "ws",
@@ -579,6 +615,7 @@
     },
     {
       "id": "client-notify-handled",
+      "levels": ["Core"],
       "spec": ["9.1", "8.8"],
       "note": "A NOTIFY to a client method with a handler runs that handler once; nothing is sent back.",
       "binding": "ws",
@@ -593,6 +630,7 @@
     },
     {
       "id": "client-notify-unhandled",
+      "levels": ["Core"],
       "spec": ["9.1"],
       "note": "A NOTIFY to a client method with no handler is logged and ignored; nothing is sent back.",
       "binding": "ws",
@@ -606,6 +644,7 @@
     },
     {
       "id": "client-notify-in-order",
+      "levels": ["Core"],
       "spec": ["9.2", "9.1"],
       "note": "Two NOTIFYs back to back on lane 0, the handler taking 100 ms each time: the second handler starts only after the first one's promise settled.",
       "binding": "ws",
@@ -621,6 +660,7 @@
     },
     {
       "id": "client-notify-queue-bound",
+      "levels": ["Core"],
       "spec": ["9.1", "9.2"],
       "note": "With room for 2 waiting notifications and a handler that never settles, the fourth NOTIFY finds 2 waiting behind the first: the client closes with LIMIT_EXCEEDED.",
       "binding": "ws",
@@ -639,6 +679,7 @@
     },
     {
       "id": "client-notify-queue-bytes",
+      "levels": ["Core"],
       "spec": ["9.1", "9.2"],
       "note": "With the byte bound at 600 and a handler that never settles, a NOTIFY whose 17 bytes of method and 1004 bytes of data count 1277 with the 256 of its entry, above the bound, is queued behind the first, since none waits; a NOTIFY of 4 bytes of data, counted 277, then takes the count past the bound: the client closes with LIMIT_EXCEEDED.",
       "binding": "ws",
@@ -657,6 +698,7 @@
     },
     {
       "id": "client-server-stream-handler",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["8.8", "8.3", "8.2"],
       "note": "The server calls the server-stream client method chat/feed on stream 1; the handler yields 1, 2 and 3, and the client sends them as ITEMs, each only once the one before has left, then END.",
       "binding": "ws",
@@ -675,6 +717,7 @@
     },
     {
       "id": "client-server-stream-waits-for-credit",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.4", "8.3", "8.8"],
       "note": "WELCOME sets window and max_frame to the 64 KiB floor, so the client starts with 65536 bytes of credit toward the server on its response half. Each ITEM the handler yields carries 40003 data bytes: the first leaves, 25533 remain, and the second waits for the server's CREDIT of 40003 before it is sent, and then END.",
       "binding": "ws",
@@ -694,6 +737,7 @@
     },
     {
       "id": "client-server-stream-cancel",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["8.5", "8.8", "8.3"],
       "note": "The server cancels a server-stream call whose handler yielded one item and then waits: the handler's signal fires, and the client answers ERROR CANCELLED, without nx, once the handler has settled.",
       "binding": "ws",
@@ -711,6 +755,7 @@
     },
     {
       "id": "client-server-client-stream-result",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.4", "8.3", "8.8"],
       "note": "The server calls the client-stream method chat/upload and sends ten ITEMs and END. The handler takes each item, the client grants each one's data byte back with CREDIT as it is taken, and after END the client answers RESULT 10.",
       "binding": "ws",
@@ -738,6 +783,7 @@
     },
     {
       "id": "client-server-client-stream-early-result",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.3", "8.8"],
       "note": "The client-stream handler returns after its first item, before the caller's END: the client grants that item back, answers RESULT 7 at once, and ignores the ITEM that arrives after it.",
       "binding": "ws",
@@ -756,6 +802,7 @@
     },
     {
       "id": "client-server-client-stream-stops-reading",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.3", "6.4", "8.8"],
       "note": "A client-stream handler takes one item and stops reading. It is not cancelled: the client grants back that item and each later one as it arrives, undecoded (spec 6.3, draft 0.17), and answers RESULT 5 once the caller's END has come.",
       "binding": "ws",
@@ -776,6 +823,7 @@
     },
     {
       "id": "client-server-client-stream-undecodable-item",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["8.8", "8.10", "12.3"],
       "note": "An ITEM of a client-stream call whose data section is not valid CBOR stops the call: the client answers ERROR INVALID_ARGUMENT, without nx.",
       "binding": "ws",
@@ -792,6 +840,7 @@
     },
     {
       "id": "client-server-stream-shape-mismatch",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["8.2", "8.8"],
       "note": "The server calls the server-stream method chat/feed as a client stream (shape 2): the client answers ERROR INVALID_ARGUMENT with nx, and the session goes on.",
       "binding": "ws",
@@ -807,6 +856,7 @@
     },
     {
       "id": "client-server-bidi-echo",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.4", "8.3", "8.8"],
       "note": "The server calls the bidirectional method chat/talk and sends two ITEMs. The handler echoes each one: the client grants its data byte back with CREDIT as it takes it and sends the same value back as an ITEM, and ends with END after the caller's END.",
       "binding": "ws",
@@ -829,6 +879,7 @@
     },
     {
       "id": "client-server-bidi-credit-after-end",
+      "levels": ["Streaming", "Server calls"],
       "spec": ["6.3", "6.4", "8.3"],
       "note": "WELCOME sets window and max_frame to the 64 KiB floor. The bidirectional handler yields one value and ends without reading the caller's items. The server then sends an ITEM of 40003 data bytes: the client has sent END and takes no more, so it discards the ITEM and grants its credit back (section 6.3), and sends nothing for the caller's END.",
       "binding": "ws",

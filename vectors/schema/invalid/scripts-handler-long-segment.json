@@ -6,6 +6,7 @@
   "cases": [
     {
       "id": "handler-long-segment",
+      "levels": ["Server calls"],
       "spec": ["8.1", "12.2"],
       "note": "a service name of 256 bytes",
       "binding": "ws",

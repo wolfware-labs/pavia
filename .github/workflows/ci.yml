@@ -351,7 +351,7 @@ jobs:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ts-peer
+          shared-key: ts-e2e
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: clients/typescript/package.json
@@ -367,16 +367,18 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Install the browsers
         run: pnpm -C clients/typescript/packages/e2e exec playwright install --with-deps chromium firefox webkit
-      - name: Run the specs in three engines
+      - name: Test the conformance checker
+        run: node --test scripts/conformance.test.mjs
+      - name: Compare the Rust server and TypeScript client claims with a fresh run
         env:
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/e2e.json
+          EVIDENCE: ${{ runner.temp }}/conformance
         run: |
-          pnpm -C clients/typescript/packages/e2e run e2e --reporter=list,json
+          bash scripts/check-conformance.sh "$EVIDENCE"
           node -e '
           const stats = require(process.argv[1]).stats;
           console.log("expected " + stats.expected + ", unexpected " + stats.unexpected + ", flaky " + stats.flaky + ", skipped " + stats.skipped);
-          if (stats.expected !== 15 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
-          ' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+          if (stats.expected !== 21 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
+          ' "$EVIDENCE/browser.json"
       - name: Upload the traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -542,6 +544,8 @@ jobs:
             pipx run --spec "$CHECK_JSONSCHEMA" check-jsonschema \
               --schemafile "vectors/schema/$kind.schema.json" vectors/$kind/*.json
           done
+      - name: Check the script level rules
+        run: bash scripts/test-script-levels.sh --ci
       - name: Broken fixtures are rejected
         run: |
           for f in vectors/schema/invalid/*.json; do

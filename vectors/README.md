@@ -155,6 +155,7 @@ A script is an exchange seen from the client's side ([spec 17.2](../spec/pavia-p
 
 | Field | Required | Meaning |
 |---|---|---|
+| `levels` | yes | One or more distinct [conformance levels](../spec/pavia-protocol.md#171-conformance-levels) the case tests directly, in any order. A streaming server call lists both `Streaming` and `Server calls`. Setup alone adds no level. |
 | `binding` | yes | `ws`, `wt`, or `any` (the scenario is the same on both) |
 | `codec` | yes | The codec the client offers in HELLO |
 | `requires` | no | Capabilities the server under test must be configured to grant, for example `["resume"]` |
@@ -185,6 +186,21 @@ Frames in scripts use the same fields as frame vectors, with `stream` always pre
 **Heartbeats.** The runner answers every PING from the peer with PONG on its own ([spec 7.4](../spec/pavia-protocol.md#74-heartbeat-ping-0x04-and-pong-0x05)) and does not pass PING or PONG frames to `expect`, unless the step expects that frame type.
 
 **Write stalls.** A WebSocket write stall ([spec 4.3](../spec/pavia-protocol.md#43-websocket-binding), [13.5](../spec/pavia-protocol.md#135-backpressure-and-slow-consumers)) has no script because it needs a peer that stops reading. Even during `wait`, the runner reads its transport and answers every PING. The server tests write deadlines with a paused clock in [session/tests.rs](../crates/pavia-server/src/session/tests.rs). In [websocket/tests.rs](../crates/pavia-server/src/websocket/tests.rs), `check_stalled_pong` checks that reads stop while a PONG is pending, and `keeps_the_owed_pong_across_a_dropped_recv` checks that the transport still owes it after the caller drops `recv`.
+
+**Server methods.** For scripts with no `runner` or with `"runner": "server"`, start each case with a fresh server that offers the following methods. A stream item is separate from the arguments in CALL.
+
+| Path | Kind and parameters | Behavior |
+|---|---|---|
+| `abuse/hold` | Server stream, no arguments, u32 items | Keep the call open without sending an item until cancellation. |
+| `probe/value` | Unary, one u32 | Return the argument. |
+| `probe/tell` | Notification, one u32 | Save the number and signal its arrival without replying. |
+| `probe/seen` | Unary, no arguments | Wait up to two seconds for the notification and return the saved u32. Fail the case on timeout. |
+| `probe/pair` | Server stream, no arguments | Yield u32 values 1 and 2 in order and end. |
+| `probe/upload` | Client stream, no arguments, u32 items | Read to END and return the u32 item count. |
+| `probe/echo` | Bidirectional stream, no arguments, u32 items | Echo each item and end when the caller ends. |
+| `probe/wait` | Unary, no arguments, u32 result | Stay pending until the call deadline. |
+| `probe/ask` | Unary, one string | Send the prompt to `callback/confirm`. Return its boolean or map an error to INTERNAL with the message "internal error" and no details. |
+| `callback/confirm` | Reverse unary, one string | The script answers the prompt on the same odd stream with a boolean or the specified error. |
 
 **Client scripts.** A file with `"runner": "client"` at the top level (`scripts/client.json`) is for the client conformance runner only; the server runner skips it, except the cases a Rust test plays by name (below). A file without `runner` is for the server runner. The steps keep the client's point of view and the same verbs, with the roles of the patterns swapped:
 

@@ -6,6 +6,7 @@
   "cases": [
     {
       "id": "handler-two-answers",
+      "levels": ["Server calls"],
       "spec": ["8.8"],
       "note": "returns and hangs together",
       "binding": "ws",
