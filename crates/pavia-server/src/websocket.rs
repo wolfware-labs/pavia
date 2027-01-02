@@ -9,16 +9,21 @@
 //!  GET or HEAD on the published contract path                       ──▶ 200, JSON and ETag
 //!  matching If-None-Match on the published contract path            ──▶ 304, ETag
 //!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
-//!  request on {path} with Early-Data                                ──▶ 425
-//!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
+//!  any other path                                                   ──▶ 404
+//!
+//!  Shared checks on {path}, in order
+//!  any request with Early-Data                                      ──▶ 425
+//!  HTTP/2 or HTTP/3, any method except CONNECT                      ──▶ 405, Allow: CONNECT
 //!  HTTP/1.1 upgrade with a disallowed or repeated Origin            ──▶ 403, Connection: close
 //!  HTTP/2 or HTTP/3 CONNECT with a disallowed or repeated Origin    ──▶ 403
+//!
+//!  WebSocket checks on {path}, in order
+//!  no upgrade, HTTP/1.0, or HTTP/2 or HTTP/3 CONNECT                ──▶ 426, Upgrade: websocket
+//!  upgrade without WebSocket version 13                             ──▶ 426, Sec-WebSocket-Version: 13
+//!  missing or invalid key, or no pavia.1 offer                      ──▶ 400
 //!  otherwise valid upgrade above the 64 KiB header limit            ──▶ 431
 //!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
-//!  GET {path}, upgrade without pavia.1                              ──▶ 400
-//!  {path}, no upgrade, HTTP/1.0, or HTTP/2 or HTTP/3 CONNECT        ──▶ 426, Upgrade: websocket
-//!  any other path                                                   ──▶ 404
 //! ```
 
 use std::convert::Infallible;
@@ -59,7 +64,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::auth::{Authenticator, Authorizer, RequestContext, headers_fit};
-use crate::endpoint::{Published, Route, contract_response, route, status, status_with};
+use crate::endpoint::{Handshake, Published, Route, contract_response, handshake, route, status, status_with};
 use crate::methods::EndpointContext;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
@@ -68,7 +73,6 @@ use crate::sessions::{DEFAULT_MAX_GROUPS, Registry};
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
 
-const EARLY_DATA: HeaderName = HeaderName::from_static("early-data");
 const WEBSOCKET_VERSION: &str = "13";
 const CLOSE_CODE_OFFSET: u16 = 4000;
 const MAX_CLOSE_REASON: usize = 123;
@@ -903,30 +907,13 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 ///
 /// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
-/// Early data gets 425 first. On HTTP/2 and HTTP/3, methods other than CONNECT get 405.
-/// A disallowed Origin on a handshake gets 403 before [`http1_upgrade`] checks the headers.
+/// [`handshake`] checks early data, the method and Origin in that order. Only an HTTP/1.1
+/// WebSocket upgrade proceeds to [`http1_upgrade`] for the version, key and subprotocol checks.
 fn answer<B>(request: &Request<B>, origins: &AllowedOrigins) -> Result<String, Response<()>> {
-  if request.headers().contains_key(EARLY_DATA) {
-    return Err(status(StatusCode::TOO_EARLY));
-  }
-  let http2_or_http3 = matches!(request.version(), Version::HTTP_2 | Version::HTTP_3);
-  if http2_or_http3 && request.method() != Method::CONNECT {
-    return Err(status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "CONNECT"));
-  }
-  let headers = request.headers();
-  let upgrade = is_upgrade(request);
-  let handshake = upgrade || http2_or_http3;
-  if handshake && !origins.allows(headers.get_all(header::ORIGIN).iter().map(HeaderValue::as_bytes)) {
-    return Err(if upgrade {
-      status_with(StatusCode::FORBIDDEN, header::CONNECTION, "close")
-    } else {
-      status(StatusCode::FORBIDDEN)
-    });
-  }
-  if !upgrade {
+  if handshake(request, origins, is_upgrade)? != Handshake::Upgrade {
     return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
   }
-  http1_upgrade(headers)
+  http1_upgrade(request.headers())
 }
 
 fn http1_upgrade(headers: &HeaderMap) -> Result<String, Response<()>> {

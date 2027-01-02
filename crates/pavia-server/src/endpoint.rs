@@ -1,15 +1,18 @@
 //! Routes HTTP requests to the endpoint or its contract path and serves the published contract
-//! (§12.6), including conditional requests (RFC 9110 §13.1.2). The `websocket` module handles
-//! the WebSocket handshake.
+//! (§12.6), including conditional requests (RFC 9110 §13.1.2). On the endpoint path, the server
+//! checks early data, the HTTP method and Origin (§4.1) before the binding completes the handshake.
 
 use std::fmt;
 
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode, Version};
 use pavia_proto::contract::Fingerprint;
 
+use crate::origin::AllowedOrigins;
+
+const EARLY_DATA: HeaderName = HeaderName::from_static("early-data");
 const CONTRACT_PATH: &str = "/.well-known/pavia/contract";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -59,6 +62,42 @@ pub(crate) fn route(endpoint: &str, path: &str) -> Option<Route> {
     return Some(Route::Endpoint);
   }
   (path.strip_prefix(contract_base(endpoint)) == Some(CONTRACT_PATH)).then_some(Route::Contract)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Handshake {
+  None,
+  Upgrade,
+  Connect,
+}
+
+pub(crate) fn handshake<B>(
+  request: &Request<B>,
+  origins: &AllowedOrigins,
+  is_upgrade: impl FnOnce(&Request<B>) -> bool,
+) -> Result<Handshake, Response<()>> {
+  let headers = request.headers();
+  if headers.contains_key(EARLY_DATA) {
+    return Err(status(StatusCode::TOO_EARLY));
+  }
+  let kind = if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3) {
+    if request.method() != Method::CONNECT {
+      return Err(status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "CONNECT"));
+    }
+    Handshake::Connect
+  } else if is_upgrade(request) {
+    Handshake::Upgrade
+  } else {
+    return Ok(Handshake::None);
+  };
+  if !origins.allows(headers.get_all(header::ORIGIN).iter().map(HeaderValue::as_bytes)) {
+    return Err(if kind == Handshake::Upgrade {
+      status_with(StatusCode::FORBIDDEN, header::CONNECTION, "close")
+    } else {
+      status(StatusCode::FORBIDDEN)
+    });
+  }
+  Ok(kind)
 }
 
 pub(crate) fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {

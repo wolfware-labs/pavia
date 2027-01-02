@@ -4,7 +4,8 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode, Version};
 use pavia_proto::contract::Fingerprint;
 
-use super::{Published, Route, contract_response, route};
+use super::{Handshake, Published, Route, contract_response, handshake, route};
+use crate::origin::AllowedOrigins;
 use crate::test_support::{CONTRACT, PATH};
 
 const BODY: &str = r#"{"name":"example"}"#;
@@ -73,6 +74,99 @@ fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
   let endpoint = "/rt//";
   assert_eq!(route(endpoint, CONTRACT), None);
   assert_eq!(route(endpoint, "/rt//.well-known/pavia/contract"), Some(Route::Contract));
+}
+
+const ALLOWED: &str = "https://app.example";
+const FOREIGN: &str = "https://foreign.example";
+
+#[test]
+fn refuses_early_data_before_method_origin_or_upgrade_detection() {
+  let origins = AllowedOrigins::default();
+  for (version, method) in [
+    (Version::HTTP_11, Method::GET),
+    (Version::HTTP_2, Method::GET),
+    (Version::HTTP_3, Method::POST),
+    (Version::HTTP_2, Method::CONNECT),
+    (Version::HTTP_3, Method::CONNECT),
+  ] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(method)
+      .header("early-data", "1")
+      .header(header::ORIGIN, FOREIGN)
+      .body(())
+      .unwrap();
+    let refusal = handshake(&request, &origins, |_| panic!("checked upgrade before early data")).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::TOO_EARLY, "{request:?}");
+    assert!(refusal.headers().is_empty(), "{request:?}");
+  }
+}
+
+#[test]
+fn requires_connect_before_checking_origin() {
+  for (version, method) in [(Version::HTTP_2, Method::GET), (Version::HTTP_3, Method::POST)] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(method)
+      .header(header::ORIGIN, FOREIGN)
+      .body(())
+      .unwrap();
+    let refusal = handshake(&request, &AllowedOrigins::default(), |_| {
+      panic!("checked upgrade before method")
+    })
+    .unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::METHOD_NOT_ALLOWED, "{version:?}");
+    assert_eq!(refusal.headers().len(), 1);
+    assert_eq!(refusal.headers()[header::ALLOW], "CONNECT");
+  }
+}
+
+#[test]
+fn checks_all_origins_before_returning_a_handshake_and_closes_only_an_upgrade() {
+  let origins = AllowedOrigins::new([ALLOWED]).unwrap();
+  for (version, method, expected) in [
+    (Version::HTTP_11, Method::GET, Handshake::Upgrade),
+    (Version::HTTP_2, Method::CONNECT, Handshake::Connect),
+    (Version::HTTP_3, Method::CONNECT, Handshake::Connect),
+  ] {
+    for fields in [&[][..], &[ALLOWED], &[FOREIGN], &[ALLOWED, ALLOWED]] {
+      let mut request = Request::builder().uri(PATH).version(version).method(method.clone());
+      for value in fields {
+        request = request.header(header::ORIGIN, *value);
+      }
+      let request = request.body(()).unwrap();
+      let result = handshake(&request, &origins, |r| r.version() == Version::HTTP_11);
+      if fields.is_empty() || fields == [ALLOWED] {
+        assert_eq!(result.unwrap(), expected, "{version:?} {fields:?}");
+      } else {
+        let refusal = result.unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::FORBIDDEN, "{version:?} {fields:?}");
+        if version == Version::HTTP_11 {
+          assert_eq!(refusal.headers().len(), 1);
+          assert_eq!(refusal.headers()[header::CONNECTION], "close");
+        } else {
+          assert!(refusal.headers().is_empty(), "{version:?}");
+        }
+      }
+    }
+  }
+}
+
+#[test]
+fn leaves_plain_http1_to_the_binding_without_checking_origin() {
+  for version in [Version::HTTP_10, Version::HTTP_11] {
+    let request = Request::get(PATH)
+      .version(version)
+      .header(header::ORIGIN, FOREIGN)
+      .body(())
+      .unwrap();
+    assert_eq!(
+      handshake(&request, &AllowedOrigins::default(), |_| false).unwrap(),
+      Handshake::None
+    );
+  }
 }
 
 #[test]
