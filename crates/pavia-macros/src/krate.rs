@@ -7,11 +7,15 @@ pub(super) struct ServerPaths {
   pub(super) contract: Path,
 }
 
-pub(super) fn server_paths(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> ServerPaths {
-  let path = explicit.cloned().unwrap_or_else(|| match server {
+pub(super) fn server_root(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
+  explicit.cloned().unwrap_or_else(|| match server {
     Ok(FoundCrate::Name(name)) => root(&name),
     _ => parse_quote!(::pavia_server),
-  });
+  })
+}
+
+pub(super) fn server_paths(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> ServerPaths {
+  let path = server_root(explicit, server);
   ServerPaths {
     contract: parse_quote!(#path::contract),
     hub: private_path(path),

@@ -20,12 +20,11 @@ help: the trait `ContractValue` is not implemented for `Missing`
             (A, B, C, D, E, F)
             (A, B, C, D, E, F, G)
           and $N others
-note: required by a bound in `<BadTypesClient as pavia_server::service::Service>::into_batch::__pavia_value`
- --> tests/ui/reject_contracts.rs:6:1
+note: required by a bound in `to_value`
+ --> $WORKSPACE/crates/pavia-codec/src/model.rs
   |
-6 | #[client]
-  | ^^^^^^^^^ required by this bound in `__pavia_value`
-  = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)
+  | pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
+  |                    ^^^^^^^^^^^^^ required by this bound in `to_value`
 
 error[E0277]: `HandlerError` has no ContractValue mapping (spec 12.3)
  --> tests/ui/reject_contracts.rs:9:29
@@ -45,9 +44,64 @@ error[E0277]: `HandlerError` has no ContractValue mapping (spec 12.3)
             (A, B, C, D, E, F)
             (A, B, C, D, E, F, G)
           and $N others
-note: required by a bound in `<BadTypesClient as pavia_server::service::Service>::into_batch::__pavia_value`
- --> tests/ui/reject_contracts.rs:6:1
+note: required by a bound in `from_value`
+ --> $WORKSPACE/crates/pavia-codec/src/model.rs
   |
-6 | #[client]
-  | ^^^^^^^^^ required by this bound in `__pavia_value`
-  = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)
+  | pub fn from_value<T: ContractValue>(value: Value, limits: DataLimits) -> Result<T, TypedError> {
+  |                      ^^^^^^^^^^^^^ required by this bound in `from_value`
+
+error[E0277]: `Missing` has no contract type (spec 12.1)
+ --> tests/ui/reject_contracts.rs:8:20
+  |
+8 |     fn send(value: Missing);
+  |                    ^^^^^^^ not a contract type
+  |
+help: the trait `Contract` is not implemented for `Missing`
+ --> tests/ui/reject_contracts.rs:4:1
+  |
+4 | struct Missing;
+  | ^^^^^^^^^^^^^^
+  = note: derive `pavia_contract::Contract` for it, or use a type of spec 12.1
+  = help: the following other types implement trait `Contract`:
+            ()
+            (A,)
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `pavia_server::__private::MethodEntry::<H>::param`
+ --> src/methods/raw.rs
+  |
+  | impl<H> MethodEntry<H> {
+...
+  |   pub fn param<T: Contract>(mut self, name: impl Into<String>) -> Self {
+  |                   ^^^^^^^^ required by this bound in `MethodEntry::<H>::param`
+
+error[E0277]: `HandlerError` has no contract type (spec 12.1)
+ --> tests/ui/reject_contracts.rs:9:29
+  |
+9 |     fn read() -> Result<(), HandlerError>;
+  |                             ^^^^^^^^^^^^ not a contract type
+  |
+  = help: the trait `Contract` is not implemented for `HandlerError`
+  = note: derive `pavia_contract::Contract` for it, or use a type of spec 12.1
+  = help: the following other types implement trait `Contract`:
+            ()
+            (A,)
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `pavia_server::__private::MethodEntry::<H>::error`
+ --> src/methods/raw.rs
+  |
+  | impl<H> MethodEntry<H> {
+...
+  |   pub fn error<T: Contract>(mut self) -> Self {
+  |                   ^^^^^^^^ required by this bound in `MethodEntry::<H>::error`

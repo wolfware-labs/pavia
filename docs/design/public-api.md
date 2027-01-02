@@ -98,18 +98,23 @@ same access as handwritten code, so the check distinguishes two cases.
   at least one required method. Every required item must be a hidden method that satisfies R2.
 - **Sealed.** The server implements `Settle`, `Context`, `Failure`, `Input` and `Output` behind
   a private `sealed::Sealed` bound. The seal on `Settle` covers both result arguments so a
-  caller cannot substitute a local type for either one. When client proxies land, register
-  `NotifyTarget` and `CallTarget` with their private notification and call bounds. The server
-  implements both for the calling session.
+  caller cannot substitute a local type for either one. The server implements
+  `service::NotifyTarget` and `service::CallTarget` for the calling session. Their private
+  bounds in `service::proxy` are `sealed::Notify<Self::Sent>` and `sealed::Call`. The first
+  requires `send_notification` and the second requires `send_call`.
 
 Amended 2026-12-27 (#111).
 The public `pavia_server::websocket::Accept` trait requires the private
 `websocket::sealed::Sealed` bound. Only `Serving` and compatible closures implement it.
 
-Applications can implement `ServiceError`. Add each new restricted trait to the check when it
-lands. A blanket implementation over a hidden trait would move the same implementation
-requirement to that trait. A wrapper would change the bound on `Services::add`. Exempting
-`Service` by name would let new required items escape review.
+Applications can implement `ServiceError`. The blanket implementation of `Failure` uses
+`sealed::Sealed<sealed::Failing>` so a local error cannot also implement `Context`, `Input`
+or `Output`.
+
+Add each new restricted trait to the check when it lands. A blanket implementation over a
+hidden trait would move the same implementation requirement to that trait. A wrapper would
+change the bound on `Services::add`. Exempting `Service` by name would let new required items
+escape review.
 
 ## R5. Server re-exports
 

@@ -36,11 +36,10 @@ mod browser;
 
 use anyhow::Context;
 use pavia_contract::Bytes;
-use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
+use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
 use pavia_server::service::{Accepts, Services, Yields, client, service};
 use pavia_server::sessions::CallOptions;
 use pavia_server::websocket::{Config, Endpoint};
@@ -63,10 +62,6 @@ fn idle_from(value: Option<&str>) -> anyhow::Result<Duration> {
       Ok(Duration::from_millis(millis))
     }
   }
-}
-
-fn method(name: &str) -> MethodName {
-  MethodName::parse(name).expect("a valid method name")
 }
 
 #[service(rename = "peer")]
@@ -149,22 +144,15 @@ fn admit_flood(floods: &Floods, tag: &str, count: u64, size: u64) -> Result<usiz
 
 impl Peer for Floods {
   async fn ask(&self, context: HandlerContext, prompt: String) -> Result<bool, HandlerError> {
-    let prompt = Value::Text(prompt);
-    let queued = context
-      .notify(&method("peer/told"), vec![prompt.clone()])
-      .await
-      .map_err(HandlerError::unexpected)?;
+    let client = PeerClient::to(context.calling_session());
+    let queued = client.told(prompt.clone()).await.map_err(HandlerError::unexpected)?;
     if !queued {
       return Err(HandlerError::unexpected("peer/told was not queued"));
     }
-    match context
-      .call(&method("peer/confirm"), vec![prompt], CallOptions::default())
+    client
+      .confirm(prompt, CallOptions::default())
       .await
-      .map_err(HandlerError::unexpected)?
-    {
-      Value::Bool(answer) => Ok(answer),
-      _ => Err(HandlerError::unexpected("peer/confirm must return a bool")),
-    }
+      .map_err(HandlerError::unexpected)
   }
 
   async fn count(&self, mut items: Yields<u64>, to: u64) -> Result<(), HandlerError> {
@@ -232,6 +220,14 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+#[allow(dead_code, reason = "the example uses the runner's frame codec and wait bound")]
+#[path = "../tests/runner/mod.rs"]
+mod runner;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
   use std::path::PathBuf;
   use std::time::Duration;
@@ -244,6 +240,26 @@ mod tests {
   use pavia_server::methods::{HandlerError, StatusError};
 
   use super::{Floods, IDLE, Peer, admit_flood, idle_from, methods};
+
+  #[tokio::test]
+  async fn refuses_a_different_client_with_the_same_wire_names() {
+    #[pavia_server::service::client(rename = "peer")]
+    trait Other {
+      fn confirm(prompt: String) -> bool;
+      #[pavia(notify)]
+      fn told(text: String);
+    }
+
+    let mut services = super::Services::new();
+    services
+      .add(super::PeerService::new(Floods::default()))
+      .unwrap()
+      .add(OtherClient)
+      .unwrap();
+    let response = super::support::invoke(services, "peer/ask", vec!["hi".into()]).await;
+    assert_eq!((response.stream, response.frame_type), (2, 0x14));
+    assert!(response.header.unwrap().as_map().unwrap().contains(&(6.into(), 13.into())));
+  }
 
   #[test]
   fn idle_defaults_when_unset() {

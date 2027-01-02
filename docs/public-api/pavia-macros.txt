@@ -1,4 +1,5 @@
 pub mod pavia_macros
 pub proc macro pavia_macros::#[client]
 pub proc macro pavia_macros::#[derive(Contract)]
+pub proc macro pavia_macros::#[derive(ServiceError)]
 pub proc macro pavia_macros::#[service]

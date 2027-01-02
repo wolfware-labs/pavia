@@ -37,8 +37,7 @@ mod browser;
 use anyhow::Context;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::contract::Contract;
-use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
-use pavia_server::proto::data::Value;
+use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
 use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
@@ -48,9 +47,11 @@ use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
 
-#[derive(Debug, PartialEq, Eq, Contract)]
+#[derive(Debug, PartialEq, Eq, Contract, ServiceError)]
 enum NameError {
+  #[service_error(status = INVALID_ARGUMENT, msg = "the name is empty")]
   Empty,
+  #[service_error(status = INVALID_ARGUMENT, msg = "the name is longer than {max} characters")]
   TooLong { max: u32 },
 }
 
@@ -65,30 +66,20 @@ fn check_name(name: &str) -> Result<&str, NameError> {
   Ok(name)
 }
 
-impl ServiceError for NameError {
-  fn into_status(self) -> StatusError<Self> {
-    let message = match self {
-      Self::Empty => "the name is empty".to_owned(),
-      Self::TooLong { max } => format!("the name is longer than {max} characters"),
-    };
-    invalid_argument(message).with_detail(self)
-  }
-}
-
 fn invalid_argument(message: String) -> StatusError {
   StatusError::new(ErrorStatus::INVALID_ARGUMENT, message)
 }
 
 #[service(rename = "greeting")]
 trait Greeting {
-  async fn hello(&self, name: String) -> Result<String, HandlerError<NameError>>;
+  async fn hello(&self, name: String) -> Result<String, NameError>;
 }
 
 struct Greeter;
 
 impl Greeting for Greeter {
-  async fn hello(&self, name: String) -> Result<String, HandlerError<NameError>> {
-    let name = check_name(&name).map_err(NameError::into_status)?;
+  async fn hello(&self, name: String) -> Result<String, NameError> {
+    let name = check_name(&name)?;
     Ok(format!("Hello, {name}!"))
   }
 }
@@ -196,10 +187,6 @@ fn notice(waited: Duration) -> String {
   format!("You answered yes after {} ms.", waited.as_millis())
 }
 
-fn method(name: &str) -> MethodName {
-  MethodName::parse(name).expect("a valid method name")
-}
-
 #[client(rename = "callback")]
 trait Dialog {
   fn confirm(question: String) -> bool;
@@ -219,14 +206,13 @@ struct Callbacks {
 impl Callback for Callbacks {
   async fn request(&self, context: HandlerContext) -> bool {
     let asked = Instant::now();
-    let question = vec![Value::Text(QUESTION.to_owned())];
+    let client = DialogClient::to(context.calling_session());
     let options = CallOptions::default().with_deadline(self.confirm_within);
-    let answer = context.call(&method("callback/confirm"), question, options).await;
-    if !matches!(answer, Ok(Value::Bool(true))) {
+    let answer = client.confirm(QUESTION.to_owned(), options).await;
+    if !matches!(answer, Ok(true)) {
       return false;
     }
-    let told = vec![Value::Text(notice(asked.elapsed()))];
-    matches!(context.notify(&method("callback/notice"), told).await, Ok(true))
+    matches!(client.notice(notice(asked.elapsed())).await, Ok(true))
   }
 }
 
@@ -257,6 +243,14 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+#[allow(dead_code, reason = "the example uses the runner's frame codec and wait bound")]
+#[path = "../tests/runner/mod.rs"]
+mod runner;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
   use std::num::{IntErrorKind, ParseIntError};
   use std::path::PathBuf;
@@ -274,6 +268,28 @@ mod tests {
     CONFIRM_DEADLINE, Greeter, Greeting, MAX_READINGS, NameError, Reading, check_line, check_name, confirm_deadline,
     invalid_argument, methods, notice, reading,
   };
+
+  #[tokio::test]
+  async fn refuses_a_different_client_with_the_same_wire_names() {
+    #[pavia_server::service::client(rename = "callback")]
+    trait Other {
+      fn confirm(question: String) -> bool;
+      #[pavia(notify)]
+      fn notice(text: String);
+    }
+
+    let mut services = super::Services::new();
+    services
+      .add(super::CallbackService::new(super::Callbacks {
+        confirm_within: super::CONFIRM_DEADLINE,
+      }))
+      .unwrap()
+      .add(OtherClient)
+      .unwrap();
+    let response = super::support::invoke(services, "callback/request", vec![]).await;
+    assert_eq!((response.stream, response.frame_type), (2, 0x13));
+    assert_eq!(response.data, [0xf4]);
+  }
 
   #[test]
   fn trims_a_name() {
@@ -357,8 +373,14 @@ mod tests {
 
   #[tokio::test]
   async fn refuses_to_greet_nobody() {
-    let error = status(Greeter.hello(" ".into()).await.unwrap_err());
-    assert_eq!(error, NameError::Empty.into_status());
+    let result: Result<String, NameError> = Greeter.hello(" ".into()).await;
+    assert_eq!(result, Err(NameError::Empty));
+  }
+
+  #[tokio::test]
+  async fn rejects_long_names_with_the_declared_limit() {
+    let error = Greeter.hello("x".repeat(41)).await.unwrap_err();
+    assert_eq!(error, NameError::TooLong { max: 40 });
   }
 
   #[test]

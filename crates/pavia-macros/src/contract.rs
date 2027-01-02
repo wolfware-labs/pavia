@@ -16,7 +16,7 @@ use quote::{ToTokens, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DataEnum, DeriveInput, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Ident, Path, Type, parse_quote};
 
-use self::attr::Attrs;
+pub(super) use self::attr::Attrs;
 use crate::krate::contract_path;
 use crate::name;
 

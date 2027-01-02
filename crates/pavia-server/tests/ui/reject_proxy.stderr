@@ -1,0 +1,115 @@
+error[E0599]: no method named `confrm` found for struct `CallbackProxy<__PaviaTarget>` in the current scope
+  --> tests/ui/reject_proxy.rs:14:10
+   |
+ 6 | #[client]
+   | --------- method `confrm` not found for this struct
+...
+14 |   client.confrm("hi".into(), CallOptions::default()).await;
+   |          ^^^^^^
+   |
+help: there is a method `confirm` with a similar name
+   |
+14 |   client.confirm("hi".into(), CallOptions::default()).await;
+   |              +
+
+error[E0308]: mismatched types
+  --> tests/ui/reject_proxy.rs:15:18
+   |
+15 |   client.confirm(42, CallOptions::default()).await;
+   |          ------- ^^ expected `String`, found integer
+   |          |
+   |          arguments to this method are incorrect
+   |
+note: method defined here
+  --> tests/ui/reject_proxy.rs:8:6
+   |
+ 6 | #[client]
+   | ---------
+ 7 | trait Callback {
+ 8 |   fn confirm(text: String) -> bool;
+   |      ^^^^^^^
+help: try using a conversion method
+   |
+15 |   client.confirm(42.to_string(), CallOptions::default()).await;
+   |                    ++++++++++++
+
+error[E0061]: this method takes 2 arguments but 1 argument was supplied
+  --> tests/ui/reject_proxy.rs:16:10
+   |
+16 |   client.confirm(CallOptions::default()).await;
+   |          ^^^^^^^ ---------------------- argument #1 of type `std::string::String` is missing
+   |
+note: method defined here
+  --> tests/ui/reject_proxy.rs:8:6
+   |
+ 6 | #[client]
+   | ---------
+ 7 | trait Callback {
+ 8 |   fn confirm(text: String) -> bool;
+   |      ^^^^^^^
+help: provide the argument
+   |
+16 |   client.confirm(/* String */, CallOptions::default()).await;
+   |                  +++++++++++++
+
+error[E0599]: no method named `stream` found for struct `CallbackProxy<__PaviaTarget>` in the current scope
+  --> tests/ui/reject_proxy.rs:17:10
+   |
+ 6 | #[client]
+   | --------- method `stream` not found for this struct
+...
+17 |   client.stream(CallOptions::default()).await;
+   |          ^^^^^^ method not found in `CallbackProxy<CallingSession<'_>>`
+
+error[E0277]: the trait bound `SessionId: NotifyTarget` is not satisfied
+  --> tests/ui/reject_proxy.rs:18:30
+   |
+18 |   let _ = CallbackClient::to(id);
+   |           ------------------ ^^ the trait `NotifyTarget` is not implemented for `SessionId`
+   |           |
+   |           required by a bound introduced by this call
+   |
+help: the trait `NotifyTarget` is implemented for `CallingSession<'_>`
+  --> src/service/proxy.rs
+   |
+   | impl NotifyTarget for CallingSession<'_> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `CallbackClient::to`
+  --> tests/ui/reject_proxy.rs:6:1
+   |
+ 6 | #[client]
+   | ^^^^^^^^^ required by this bound in `CallbackClient::to`
+   = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0423]: cannot initialize a tuple struct which contains private fields
+  --> tests/ui/reject_proxy.rs:19:11
+   |
+19 |   let _ = CallingSession(&context);
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: a struct named `CallingSession` exists in another namespace
+note: constructor is not visible here due to private fields
+  --> src/service/proxy.rs
+   |
+   | pub struct CallingSession<'a>(&'a HandlerContext);
+   |                               ^^^^^^^^^^^^^^^^^^ private field
+help: you might have meant to use the `new` associated function
+   |
+19 |   let _ = CallingSession::new(&context);
+   |                         +++++
+
+error[E0599]: the method `confirm` exists for struct `CallbackProxy<T>`, but its trait bounds were not satisfied
+  --> tests/ui/reject_proxy.rs:23:9
+   |
+ 6 | #[client]
+   | --------- method `confirm` not found for this struct
+...
+23 |   proxy.confirm(String::new(), CallOptions::default()).await;
+   |         ^^^^^^^ method cannot be called on `CallbackProxy<T>` due to unsatisfied trait bounds
+   |
+note: trait bound `T: CallTarget` was not satisfied
+  --> tests/ui/reject_proxy.rs:6:1
+   |
+ 6 | #[client]
+   | ^^^^^^^^^
+   = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)

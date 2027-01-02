@@ -67,6 +67,24 @@ impl<D> CallError<D> {
     }
   }
 
+  pub(crate) fn map_detail<T, E>(self, convert: impl FnOnce(D) -> Result<T, E>) -> Result<CallError<T>, E> {
+    Ok(CallError::new(
+      self.code,
+      self.msg,
+      self.nx,
+      self.detail.map(convert).transpose()?,
+    ))
+  }
+
+  pub(crate) fn undecodable(section: &str) -> Self {
+    Self::new(
+      StatusCode::Internal,
+      format!("the client's {section} does not decode"),
+      false,
+      None,
+    )
+  }
+
   pub(crate) fn refused(refused: CallRefused) -> Self {
     Self::new(refused.code(), refused.msg(), true, None)
   }

@@ -42,13 +42,17 @@ pub(super) fn expand(paths: &ServerPaths, mut item: ItemTrait, methods: &[Method
     .collect::<syn::Result<Vec<_>>>()?;
   if side == Side::Client {
     let companion = format_ident!("{}Client", name.unraw());
+    let target = fresh(format_ident!("__PaviaTarget"));
+    let proxy = super::proxy::expand_proxy(hub, &item, methods, &companion, &target);
     return Ok(quote! {
       /// Client methods declared for this endpoint.
       #vis struct #companion;
 
+      #proxy
+
       impl #hub::Service for #companion {
         fn into_batch(self) -> #hub::Batch {
-          #hub::Batch::Client(::std::vec![#(#entries),*])
+          #hub::register_typed_client::<Self>(::std::vec![#(#entries),*])
         }
       }
     });
@@ -119,7 +123,7 @@ fn registration(
     #hub::MethodEntry::#constructor(#handler) #shape #(#params)* #accepts #yields #returns #idempotent #docs
   };
   let mut checks = TokenStream::new();
-  if side == Side::Client {
+  if side == Side::Client && (input.is_some() || output.is_some()) {
     let contract = &paths.contract;
     checks.extend(quote!(fn __pavia_value<T: #contract::ContractValue>() {}));
     let detail = method.failure.iter().map(|(_, error)| error);
@@ -129,7 +133,7 @@ fn registration(
   }
   if let Some((result, error)) = &method.failure {
     entry = match side {
-      Side::Server => quote_spanned!(error.span()=> <#error as #hub::Failure>::declare(#entry)),
+      Side::Server => quote_spanned!(error.span()=> #hub::declare_error::<#error, _>(|__pavia_error| #entry)),
       Side::Client => {
         checks.extend(quote_spanned!(result.span()=>
           let _ = <#result as #hub::Settle<#success, #error>>::into_result;
@@ -180,7 +184,7 @@ fn handler(
   let settle = method.failure.as_ref().map(|(result, error)| {
     let success = &method.success;
     let checked = quote_spanned!(result.span()=> <#result as #hub::Settle<#success, #error>>::into_result(__pavia_result));
-    let mapped = quote_spanned!(error.span()=> __pavia_result.map_err(<#error as #hub::Failure>::into_handler_error)?);
+    let mapped = quote_spanned!(error.span()=> __pavia_result.map_err(__pavia_error)?);
     quote! {
       let __pavia_result = #checked;
       let __pavia_result = #mapped;

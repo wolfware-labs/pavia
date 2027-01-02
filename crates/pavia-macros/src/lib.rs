@@ -37,6 +37,7 @@ mod contract;
 mod krate;
 mod name;
 mod service;
+mod service_error;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
@@ -50,8 +51,9 @@ use syn::{DeriveInput, parse_macro_input};
 /// Mark an optional first `HandlerContext` with `#[pavia(context)]`. Before the wire
 /// parameters, mark an `Accepts<T>` with `#[pavia(accepts)]` or a `Yields<T>` with
 /// `#[pavia(yields)]`, or supply both in either order. A method that yields returns
-/// unit on success. Others return an owned value or unit. Use `Result<T, HandlerError>`
-/// for failures, or `Result<T, HandlerError<D>>` when `D` implements `ServiceError`.
+/// unit on success. Others return an owned value or unit. For a declared error `E` that
+/// implements `ServiceError`, return `Result<T, E>` or `Result<T, HandlerError<E>>`.
+/// Use `Result<T, HandlerError>` when the method declares no detail.
 /// Keep application validation in the handler. A custom `ContractValue::read` failure
 /// other than a depth or allocation limit is a server fault and produces INTERNAL.
 ///
@@ -77,6 +79,29 @@ pub fn service(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn client(args: TokenStream, input: TokenStream) -> TokenStream {
   service::expand_trait(args.into(), input.into(), service::Side::Client)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Map a contract enum to public error statuses and messages.
+///
+/// Derive alongside `Contract`. Give each declared variant a mapping such as
+/// `#[service_error(status = NOT_FOUND, msg = "missing room {id}")]`.
+/// Use the bare name of an `ErrorStatus` constant. A decode-only catch-all takes no mapping.
+/// It yields INTERNAL without detail. Set `#[service_error(server = "relay")]` on
+/// the enum to override the server path independently of `#[pavia(crate = "...")]`.
+///
+/// Messages support literal text, doubled braces and named fields with `Display`.
+/// Use the Rust name without `r#`, even when the wire name differs. Keep client text
+/// in the detail. An oversized header changes the status to RESOURCE_EXHAUSTED.
+///
+/// The derive generates no logging or conversions from inner errors. Write
+/// `From<Inner> for E` to choose a safe variant. Since `?` converts once, use
+/// `.map_err(E::from)?` in a handler returning `Result<T, HandlerError<E>>`.
+#[proc_macro_derive(ServiceError, attributes(service_error))]
+pub fn derive_service_error(input: TokenStream) -> TokenStream {
+  let input = parse_macro_input!(input as DeriveInput);
+  service_error::expand(&input)
     .unwrap_or_else(syn::Error::into_compile_error)
     .into()
 }
