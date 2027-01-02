@@ -51,6 +51,7 @@ pub mod auth;
 mod broker;
 mod delivery;
 mod encoded;
+mod endpoint;
 pub mod manifest;
 pub mod methods;
 pub mod origin;

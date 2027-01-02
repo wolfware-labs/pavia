@@ -62,6 +62,8 @@ pub(crate) fn received_event() -> Value {
 }
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
+pub(crate) const PATH: &str = "/rt";
+pub(crate) const CONTRACT: &str = "/rt/.well-known/pavia/contract";
 
 /// An array `depth` levels deep around a null.
 pub(crate) fn nested(depth: usize) -> Value {
